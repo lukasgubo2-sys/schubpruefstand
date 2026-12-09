@@ -22,6 +22,10 @@ volatile uint8_t encState = 0;
 int percent = 0;
 int32_t lastDetent = 0;
 
+// ---------- Emergency stop (encoder push button) ----------
+volatile bool stopRequest = false;
+bool stopped = false; // shows "STOP" until the encoder is turned again
+
 // ---------- Measurement ----------
 bool inaOk = false;
 float busVolts = 0.0f;
@@ -36,6 +40,11 @@ void IRAM_ATTR encISR() {
   static const int8_t table[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
   encState = ((encState << 2) | (digitalRead(PIN_ENC_A) << 1) | digitalRead(PIN_ENC_B)) & 0x0F;
   encCount += table[encState];
+}
+
+// Button press = emergency stop. Bouncing only sets the flag again, which is harmless.
+void IRAM_ATTR stopISR() {
+  stopRequest = true;
 }
 
 // ---------- ESC ----------
@@ -60,8 +69,11 @@ void drawMain() {
   char buf[16];
   u8g2.clearBuffer();
 
-  // Left: throttle in percent
-  snprintf(buf, sizeof(buf), "%d%%", percent);
+  // Left: throttle in percent, or STOP after an emergency stop
+  if (stopped)
+    snprintf(buf, sizeof(buf), "STOP");
+  else
+    snprintf(buf, sizeof(buf), "%d%%", percent);
   u8g2.setFont(u8g2_font_logisoso22_tr);
   u8g2.drawStr(0, 31, buf);
 
@@ -108,8 +120,9 @@ bool setupIna() {
     Serial.println("INA226 not found at 0x40");
     return false;
   }
-  if (ina.setMaxCurrentShunt(SHUNT_MAX_A, SHUNT_OHM) != INA226_ERR_NONE) {
-    Serial.println("INA226 shunt setup failed");
+  const int err = ina.setMaxCurrentShunt(SHUNT_MAX_A, SHUNT_OHM);
+  if (err != INA226_ERR_NONE) {
+    Serial.printf("INA226 shunt setup failed, error 0x%04X\n", err);
     return false;
   }
   // 16 samples x 1.1 ms (shunt + bus) ~ 35 ms per value: smooths ESC ripple.
@@ -121,8 +134,9 @@ void measure() {
   busVolts = ina.getBusVoltage();
   amps = ina.getCurrent();
   watts = busVolts * amps;
-  if (amps > peakAmps)
-    peakAmps = amps;
+  // Peak of the magnitude, so a swapped IN+/IN- still shows up.
+  if (fabsf(amps) > peakAmps)
+    peakAmps = fabsf(amps);
 
   // CSV: time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A
   Serial.printf("%lu,%d,%.3f,%.2f,%.1f,%.2f\n", millis(), percent, static_cast<double>(busVolts),
@@ -162,6 +176,7 @@ void setup() {
 
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), encISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_B), encISR, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(PIN_ENC_SW), stopISR, FALLING);
 
   Serial.println("time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A");
   drawMain();
@@ -178,22 +193,23 @@ void loop() {
   int32_t delta = detent - lastDetent;
   lastDetent = detent;
 
-  // Button: immediately 0 %
-  static bool lastBtn = HIGH;
-  static unsigned long lastBtnChangeMs = 0;
-  const bool btn = digitalRead(PIN_ENC_SW);
-  if (btn != lastBtn && now - lastBtnChangeMs >= BUTTON_DEBOUNCE_MS) {
-    lastBtnChangeMs = now;
-    if (btn == LOW) {
+  // Emergency stop: button pressed -> 0 % at once. While the button is held,
+  // rotation is ignored, so pressing the knob cannot change the throttle.
+  if (stopRequest || digitalRead(PIN_ENC_SW) == LOW) {
+    stopRequest = false;
+    if (percent != 0 || !stopped) {
       percent = 0;
-      delta = 0;
+      writeEsc(0);
+      stopped = true;
+      Serial.println("# STOP");
       lastDisplayMs = 0; // redraw now
     }
-    lastBtn = btn;
+    delta = 0;
   }
 
   if (delta != 0) {
     percent = constrain(percent + delta * STEP_PERCENT, 0, 100);
+    stopped = false;
     lastDisplayMs = 0; // redraw now
   }
 

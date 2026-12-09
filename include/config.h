@@ -20,7 +20,6 @@ constexpr int ESC_MIN_US = 1000; // 0 % throttle
 constexpr int ESC_MAX_US = 2000; // 100 % throttle
 constexpr int STEP_PERCENT = 1;  // percent per encoder detent
 constexpr unsigned long ARM_TIME_MS = 3000;
-constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
 
 // ---------- INA226 with external shunt ----------
 // Shunt 100 A / 75 mV -> 0.075 V / 100 A = 0.00075 Ohm.
