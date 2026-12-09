@@ -1,9 +1,17 @@
 # schubpruefstand
 
-Schubprüfstand für den Cirrus: Gas über einen Drehgeber an den ESC, Anzeige auf einem OLED 128×32,
+Schubprüfstand für RC-Antriebe: Gas über einen Drehgeber oder den Browser an den ESC, Anzeige auf einem OLED 128×32,
 Strom, Spannung und Leistung über einen INA226 mit externem Shunt (100 A / 75 mV = 0,75 mΩ).
+Weboberfläche mit Live-Werten, Diagrammen und CSV-Aufzeichnung.
 
-Board: `esp32c6` (ESP32-C6 SuperMini)
+> **Achtung:** Ein Propeller an einem Brushless-Motor kann schwere Verletzungen verursachen.
+> Prüfstand fest montieren, Propeller abdecken, nie in die Propellerebene greifen,
+> Motortests ohne Propeller machen und am Propeller nur mit abgestecktem Akku arbeiten.
+> Die Sicherheitsfunktionen der Software ersetzen keinen mechanischen Schutz. Nutzung auf eigene Gefahr.
+
+Board: `esp32c6` (ESP32-C6 SuperMini), PlatformIO, Arduino-Framework.
+
+Getesteter Antrieb: SURPASS HOBBY C3536 1300 KV, Hobbywing Skywalker V2 50 A, 4S 2200 mAh.
 
 ## Hardware
 
