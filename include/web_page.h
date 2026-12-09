@@ -1,7 +1,7 @@
 #pragma once
 
 // Single-page web interface. Self-contained (no CDN), charts drawn on <canvas>.
-// Polls /data every 200 ms; the poll doubles as heartbeat for browser control.
+// Polls /data every 100 ms; the poll doubles as heartbeat for browser control.
 static const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
 <html lang="de">
 <head>
@@ -30,6 +30,7 @@ static const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
   input[type=range] { flex:1; min-width:200px; accent-color:var(--thr); height:28px; }
   button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:8px 12px; cursor:pointer; }
   button:hover { background:#f0f2f5; }
+  button:disabled { opacity:.45; cursor:default; }
   #stop { background:var(--stop); color:#fff; border:none; font-size:26px; font-weight:800; padding:18px 40px; border-radius:12px; }
   #stop:hover { filter:brightness(1.1); }
   #status { font-size:14px; margin-top:8px; min-height:20px; }
@@ -88,11 +89,21 @@ static const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
     </div>
   </div>
 
-  <div class="panel row">
-    <button id="csv">CSV herunterladen</button>
-    <button id="clear">Diagramme leeren</button>
-    <button id="peak">Spitze zurücksetzen</button>
-    <span class="hint" id="count" style="align-self:center"></span>
+  <div class="panel">
+    <h2>Aufzeichnung</h2>
+    <div class="row" style="align-items:center">
+      <button id="rec">● Aufzeichnung starten</button>
+      <button id="csv" disabled>CSV herunterladen</button>
+      <span id="recInfo">Keine Aufzeichnung</span>
+    </div>
+    <div class="hint" style="margin-top:8px">Start leert die Diagramme und setzt die Stromspitze zurück, sodass beide nur die Aufzeichnung zeigen.
+      10 Messpunkte pro Sekunde. Die CSV ist für Excel aufbereitet (Semikolon, Dezimalkomma).
+      Die Aufzeichnung liegt im Browser: Tab offen lassen, bis sie heruntergeladen ist.</div>
+    <div class="row" style="margin-top:12px; align-items:center">
+      <button id="clear">Diagramme leeren</button>
+      <button id="peak">Stromspitze zurücksetzen</button>
+      <span class="hint">Die Stromspitze ist der höchste Strom seit dem Start bzw. Zurücksetzen (Anzeige unter „Strom“).</span>
+    </div>
   </div>
 </main>
 
@@ -129,20 +140,53 @@ $('stop').addEventListener('click', stop);
 document.addEventListener('keydown', e => {
   if (e.code === 'Space' || e.code === 'Escape') { e.preventDefault(); stop(); }
 });
-$('peak').addEventListener('click', () => fetch('/resetpeak', { method:'POST' }).catch(() => {}));
+const resetPeak = () => fetch('/resetpeak', { method:'POST' }).catch(() => {});
+$('peak').addEventListener('click', resetPeak);
 $('clear').addEventListener('click', () => { hist = []; draw(); });
-$('csv').addEventListener('click', () => {
-  const rows = ['time_ms,throttle_pct,target_pct,voltage_V,current_A,power_W'];
-  hist.forEach(p => rows.push([p.t, p.out.toFixed(1), p.target, p.v.toFixed(3), p.a.toFixed(2), p.w.toFixed(1)].join(',')));
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type:'text/csv' }));
-  a.download = 'schub_' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.csv';
-  a.click();
+
+// ---------- Recording (kept in the browser) ----------
+let rec = [], recording = false, recStart = 0, recEnd = 0, recSaved = true, recLastT = null;
+const fmtDur = ms => { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ' min'; };
+function recUi() {
+  const b = $('rec');
+  b.textContent = recording ? '■ Aufzeichnung beenden' : '● Aufzeichnung starten';
+  b.style.background = recording ? 'var(--stop)' : ''; b.style.color = recording ? '#fff' : '';
+  $('csv').disabled = recording || !rec.length;
+  $('recInfo').textContent = recording
+    ? 'Aufzeichnung läuft: ' + fmtDur(Date.now() - recStart) + ' · ' + rec.length + ' Messpunkte'
+    : rec.length ? 'Letzte Aufzeichnung: ' + fmtDur(recEnd - recStart) + ' · ' + rec.length + ' Messpunkte' + (recSaved ? ' · heruntergeladen' : ' · noch nicht heruntergeladen')
+    : 'Keine Aufzeichnung';
+}
+$('rec').addEventListener('click', () => {
+  if (recording) { recording = false; recEnd = Date.now(); recUi(); return; }
+  if (!recSaved && !confirm('Die letzte Aufzeichnung wurde noch nicht heruntergeladen. Verwerfen?')) return;
+  rec = []; recLastT = null; recording = true; recSaved = false; recStart = Date.now();
+  hist = []; resetPeak(); draw(); recUi();
 });
+function recAdd(d) {
+  if (!recording) return;
+  const event = recLastT !== null && d.t < recLastT ? 'ESP-Neustart ' + d.boot : '';
+  recLastT = d.t;
+  rec.push({ s:(Date.now() - recStart) / 1000, out:d.out, target:d.target, v:d.v, a:d.a, w:d.w,
+             src:d.src === 'web' ? 'Browser' : 'Drehgeber', stop:d.stop, event });
+}
+$('csv').addEventListener('click', () => {
+  const n = (x, k) => x.toFixed(k).replace('.', ',');
+  const rows = ['Zeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Steuerung;Stopp;Ereignis'];
+  rec.forEach(p => rows.push([n(p.s, 2), n(p.out, 1), p.target, n(p.v, 3), n(p.a, 2), n(p.w, 1), p.src, p.stop, p.event].join(';')));
+  const a = document.createElement('a');
+  const d = new Date(recStart), z = x => String(x).padStart(2, '0');
+  a.href = URL.createObjectURL(new Blob([String.fromCharCode(0xFEFF) + rows.join('\r\n')], { type:'text/csv;charset=utf-8' }));
+  a.download = 'schub_' + d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + '_' + z(d.getHours()) + '-' + z(d.getMinutes()) + '.csv';
+  a.click();
+  recSaved = true; recUi();
+});
+window.addEventListener('beforeunload', e => { if (recording || (rec.length && !recSaved)) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- Polling ----------
 const STOP_TEXT = { Button:'STOP (Taster)', Web:'STOP (Browser)', Overcurrent:'STOP: Überstrom!', WebLost:'STOP: Browser-Verbindung verloren' };
 async function poll() {
+  const t0 = Date.now();
   const ctl = new AbortController();
   const to = setTimeout(() => ctl.abort(), 1000);
   try {
@@ -171,19 +215,21 @@ async function poll() {
     st.className = d.stop ? 'stop' : '';
     if (!dragging && Date.now() - lastUserMs > 1000) { thr.value = d.target; showThr(d.target); }
     if (d.ina) {
-      if (hist.length && d.t < hist[hist.length - 1].t) hist = []; // ESP rebooted
-      if (!hist.length || d.t !== hist[hist.length - 1].t) {
-        hist.push({ t:d.t, out:d.out, target:d.target, v:d.v, a:d.a, w:d.w });
+      // One entry per ESP measurement (mt), polls in between repeat the same values.
+      if (hist.length && d.mt < hist[hist.length - 1].t) hist = []; // ESP rebooted
+      if (!hist.length || d.mt !== hist[hist.length - 1].t) {
+        hist.push({ t:d.mt, out:d.out, target:d.target, v:d.v, a:d.a, w:d.w });
         if (hist.length > MAX_POINTS) hist.shift();
+        recAdd(d);
       }
     }
-    $('count').textContent = hist.length + ' Messpunkte';
+    recUi();
     draw();
   } catch (e) {
     if (++failCount >= 3) { $('conn').textContent = 'keine Verbindung!'; $('conn').className = 'bad'; }
   } finally {
     clearTimeout(to);
-    setTimeout(poll, 200);
+    setTimeout(poll, Math.max(10, 100 - (Date.now() - t0)));
   }
 }
 

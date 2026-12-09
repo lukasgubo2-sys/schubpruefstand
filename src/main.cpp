@@ -62,6 +62,7 @@ std::atomic<float> amps{0.0f};
 std::atomic<float> watts{0.0f};
 std::atomic<float> peakAmps{0.0f};
 
+std::atomic<uint32_t> measureMs{0}; // time of the latest measurement, lets the browser skip repeats
 unsigned long lastMeasureMs = 0;
 unsigned long lastDisplayMs = 0;
 
@@ -256,6 +257,7 @@ void measure() {
   busVolts = v;
   amps = a;
   watts = v * a;
+  measureMs = millis();
   // Peak of the magnitude, so a swapped IN+/IN- still shows up.
   if (fabsf(a) > peakAmps)
     peakAmps = fabsf(a);
@@ -276,9 +278,10 @@ void handleData() {
   lastWebPollMs = millis(); // heartbeat for browser control
   char json[256];
   snprintf(json, sizeof(json),
-           "{\"t\":%lu,\"out\":%.1f,\"target\":%d,\"v\":%.3f,\"a\":%.2f,\"w\":%.1f,"
+           "{\"t\":%lu,\"mt\":%lu,\"out\":%.1f,\"target\":%d,\"v\":%.3f,\"a\":%.2f,\"w\":%.1f,"
            "\"peak\":%.2f,\"ina\":%s,\"stop\":\"%s\",\"src\":\"%s\",\"boot\":\"%s\"}",
-           millis(), static_cast<double>(outPct.load()), targetPct.load(),
+           millis(), static_cast<unsigned long>(measureMs.load()),
+           static_cast<double>(outPct.load()), targetPct.load(),
            static_cast<double>(busVolts.load()), static_cast<double>(amps.load()),
            static_cast<double>(watts.load()), static_cast<double>(peakAmps.load()),
            inaOk ? "true" : "false", reasonName(static_cast<StopReason>(stopReason.load())),

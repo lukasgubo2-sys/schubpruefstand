@@ -42,8 +42,13 @@ Werte in `include/config.h`.
 3. Im Browser `http://<IP>/` oder `http://schubpruefstand.local/` öffnen.
 
 Die Seite zeigt Gas, Strom, Spannung und Leistung live, einen Verlauf der letzten 60 s und Strom über Gas.
-Gas per Schieberegler, STOP per Knopf, Leertaste oder Esc. Die Messpunkte lassen sich als CSV herunterladen.
-Drehgeber und Browser steuern gleichberechtigt, die letzte Eingabe zählt.
+Gas per Schieberegler, STOP per Knopf, Leertaste oder Esc.
+Drehgeber und Browser steuern gleichberechtigt, die letzte Eingabe zählt. Nach dem Not-Aus am Taster
+lässt sich der Motor nur am Drehgeber wieder starten.
+
+Aufzeichnung: „Aufzeichnung starten“ leert die Diagramme und setzt die Stromspitze zurück, „beenden“ hält an,
+danach „CSV herunterladen“ (Semikolon, Dezimalkomma, für Excel). Die Daten liegen nur im Browser, bis sie
+heruntergeladen sind. Spalten: `Zeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Steuerung;Stopp;Ereignis`.
 
 `original/sketch_oct22a.ino` ist der ursprüngliche Arduino-IDE-Sketch vor dem INA226-Umbau.
 
