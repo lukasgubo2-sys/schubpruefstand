@@ -19,11 +19,31 @@ IN+ an die Akku-Seite, IN− an die ESC-Seite des Shunts (Kelvin-Messschrauben),
 
 ## Bedienung
 
-- Drehen: Gas in 1-%-Schritten. Taster: sofort 0 %.
+- Drehen: Gas in 1-%-Schritten. Taster: Not-Aus, sofort 0 %, Display zeigt `STOP`.
+  Weiterfahren durch erneutes Hochdrehen.
 - Taster beim Einschalten gedrückt halten: ESC-Kalibrierung (Max, dann Min).
 - Serieller Monitor (115200 Baud) gibt CSV aus:
-  `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A`
+  `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A`, Stopps als Zeile `# STOP <Grund>`.
 - Ein negativer Strom bedeutet, dass IN+ und IN− vertauscht sind.
+
+## Sicherheit
+
+Werte in `include/config.h`.
+
+- Rampe: Das Gas steigt höchstens 20 %/s, egal wie schnell gedreht wird. Runter geht es sofort.
+- Überstrom: Über 40 A stoppt der Motor, Display `IMAX`.
+- Browser-Steuerung: Fragt die Seite 1,5 s lang nicht mehr nach (Tab zu, WLAN weg), stoppt der Motor, Display `WLAN`.
+
+## Weboberfläche
+
+1. `include/secrets.h.example` nach `include/secrets.h` kopieren und WLAN-Name und Passwort eintragen
+   (die Datei ist in `.gitignore`). Ohne `secrets.h` läuft der Prüfstand ohne WLAN.
+2. Nach dem Verbinden zeigt das OLED kurz die IP-Adresse, der serielle Monitor ebenfalls.
+3. Im Browser `http://<IP>/` oder `http://schubpruefstand.local/` öffnen.
+
+Die Seite zeigt Gas, Strom, Spannung und Leistung live, einen Verlauf der letzten 60 s und Strom über Gas.
+Gas per Schieberegler, STOP per Knopf, Leertaste oder Esc. Die Messpunkte lassen sich als CSV herunterladen.
+Drehgeber und Browser steuern gleichberechtigt, die letzte Eingabe zählt.
 
 `original/sketch_oct22a.ino` ist der ursprüngliche Arduino-IDE-Sketch vor dem INA226-Umbau.
 

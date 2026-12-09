@@ -28,6 +28,20 @@ constexpr uint8_t INA226_ADDR = 0x40;
 constexpr float SHUNT_OHM = 0.00075f;
 constexpr float SHUNT_MAX_A = 100.0f;
 
+// ---------- Safety ----------
+// Throttle may rise at most this fast; lowering is always immediate.
+constexpr float RAMP_UP_PCT_PER_S = 20.0f;
+// Measured battery current above this triggers an emergency stop (ESC is rated 50 A).
+constexpr float OVERCURRENT_A = 40.0f;
+// When the browser controls the throttle and stops polling for this long: stop.
+constexpr unsigned long WEB_TIMEOUT_MS = 1500;
+
+// ---------- Web interface ----------
+// WiFi credentials come from include/secrets.h (not in git, see secrets.h.example).
+constexpr uint16_t HTTP_PORT = 80;
+constexpr const char *MDNS_NAME = "schubpruefstand"; // http://schubpruefstand.local/
+constexpr unsigned long IP_MESSAGE_MS = 4000;        // show the IP on the OLED this long
+
 // Timing of measurement + serial log, and of the display.
 constexpr unsigned long MEASURE_INTERVAL_MS = 100;
 constexpr unsigned long DISPLAY_INTERVAL_MS = 200;
