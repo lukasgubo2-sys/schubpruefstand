@@ -361,6 +361,16 @@ void measure() {
   if (a > OVERCURRENT_A)
     emergencyStop(StopReason::Overcurrent);
 
+  // Battery unplugged during an automatic test: end it instead of waiting for the battery.
+  static uint8_t lowVoltCount = 0;
+  lowVoltCount = (testRun && v < TEST_MIN_VOLTS) ? lowVoltCount + 1 : 0;
+  if (lowVoltCount >= TEST_LOW_VOLT_SAMPLES) {
+    lowVoltCount = 0;
+    endTest(false, "no battery");
+    targetPct = 0;
+    webControl = false;
+  }
+
   // CSV: time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g (empty without load cell)
   char thrust[16] = "";
   const float g = thrustG.load();
@@ -471,6 +481,8 @@ void serviceLoadCell(unsigned long now) {
 
 // ---------- Web interface (runs in its own task) ----------
 String webPage;
+// Changes with every build of this file (the page is part of it), so an open page notices new firmware.
+const char BUILD_ID[] = __DATE__ " " __TIME__;
 
 void handleData() {
   lastWebPollMs = millis(); // heartbeat for browser control
@@ -483,7 +495,9 @@ void handleData() {
 
   // Buffered samples newer than ?since=, oldest first. since > newest means the ESP rebooted.
   static Sample batch[SAMPLES_PER_RESPONSE];
-  uint32_t since = server.hasArg("since") ? strtoul(server.arg("since").c_str(), nullptr, 10) : 0;
+  // Pages from before the buffer poll without ?since= and get no samples.
+  const bool wantSamples = server.hasArg("since");
+  uint32_t since = wantSamples ? strtoul(server.arg("since").c_str(), nullptr, 10) : 0;
   size_t count = 0;
   uint32_t newest = 0, lost = 0;
   portENTER_CRITICAL(&sampleMux);
@@ -493,10 +507,10 @@ void handleData() {
   uint32_t first = since + 1;
   if (newest >= SAMPLE_BUFFER_SIZE && first < newest - SAMPLE_BUFFER_SIZE + 1) {
     const uint32_t oldest = newest - SAMPLE_BUFFER_SIZE + 1;
-    lost = since > 0 ? oldest - first : 0; // already overwritten
+    lost = since > 0 && wantSamples ? oldest - first : 0; // already overwritten
     first = oldest;
   }
-  for (uint32_t q = first; q <= newest && count < SAMPLES_PER_RESPONSE; q++)
+  for (uint32_t q = first; wantSamples && q <= newest && count < SAMPLES_PER_RESPONSE; q++)
     batch[count++] = samples[q % SAMPLE_BUFFER_SIZE];
   portEXIT_CRITICAL(&sampleMux);
 
@@ -508,7 +522,7 @@ void handleData() {
       "\"g\":%s,\"lc\":\"%s\",\"lcCal\":%s,\"lcRaw\":%ld,\"lcNote\":\"%s\","
       "\"lcScale\":%.3f,\"lcOffset\":%ld,"
       "\"test\":%s,\"testT\":%.2f,\"testDur\":%.1f,\"testEnd\":\"%s\","
-      "\"seq\":%lu,\"lost\":%lu,\"s\":[",
+      "\"build\":\"%s\",\"seq\":%lu,\"lost\":%lu,\"s\":[",
       millis(), static_cast<unsigned long>(measureMs.load()), static_cast<double>(outPct.load()),
       targetPct.load(), static_cast<double>(busVolts.load()), static_cast<double>(amps.load()),
       static_cast<double>(watts.load()), static_cast<double>(peakAmps.load()),
@@ -517,7 +531,7 @@ void handleData() {
       lcScale.load() != 0.0f ? "true" : "false", static_cast<long>(lcRaw.load()), lcNote.load(),
       static_cast<double>(lcScale.load()), static_cast<long>(lcOffset), testRun ? "true" : "false",
       static_cast<double>(testElapsedS.load()), static_cast<double>(testDurationS.load()),
-      testEndNames[testEnd.load() % 3], static_cast<unsigned long>(newest),
+      testEndNames[testEnd.load() % 3], BUILD_ID, static_cast<unsigned long>(newest),
       static_cast<unsigned long>(lost));
   // Each sample: [seq, ms, out, target, v, a, g, testT], null for missing values
   for (size_t i = 0; i < count && len > 0 && len < static_cast<int>(sizeof(json)) - 100; i++) {
@@ -595,6 +609,10 @@ void handleTestStart() {
   }
   if (static_cast<StopReason>(stopReason.load()) == StopReason::Button) {
     reject(409, "Nach dem Not-Aus am Taster erst am Drehgeber freigeben");
+    return;
+  }
+  if (!inaOk || busVolts.load() < TEST_MIN_VOLTS) {
+    reject(409, "Kein Akku erkannt: Akku anstecken, dann neu starten");
     return;
   }
   const String arg = server.arg("p");
@@ -680,8 +698,12 @@ void setupWeb() {
   webPage.replace("__OC__", String(OVERCURRENT_A, 0));
   webPage.replace("__TO__", String(WEB_TIMEOUT_MS / 1000.0f, 1));
   webPage.replace("__CAP__", String(LOADCELL_CAPACITY_G, 0));
+  webPage.replace("__BUILD__", BUILD_ID);
 
-  server.on("/", HTTP_GET, [] { server.send(200, "text/html; charset=utf-8", webPage); });
+  server.on("/", HTTP_GET, [] {
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "text/html; charset=utf-8", webPage);
+  });
   server.on("/data", HTTP_GET, handleData);
   server.on("/throttle", HTTP_POST, handleThrottle);
   server.on("/stop", HTTP_POST, handleStop);

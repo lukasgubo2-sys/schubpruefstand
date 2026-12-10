@@ -75,6 +75,7 @@ Der ESP misst 10-mal pro Sekunde und hält die letzten 6,4 s in einem Puffer (`/
 bei jeder Abfrage alle neuen Messungen ab, so fehlen auch bei langsamem WLAN keine Punkte. `Zeit_s` ist die
 Messzeit des ESP. Reißt die Verbindung länger ab, steht in `Ereignis` „Lücke: N Messpunkte fehlen“.
 `Steuerung` ist `Drehgeber`, `Browser` oder `Automatik`.
+Nach dem Aufspielen neuer Firmware meldet eine noch offene Seite oben „bitte Seite neu laden“.
 Die Kennlinie lässt sich umschalten: Schub über Gas, Schub über Leistung, Effizienz (g/W) über Schub, Strom über Gas.
 
 ### Automatischer Test
@@ -92,6 +93,8 @@ Höchstwerte, Verbrauch in mAh/Wh.
 - **Dauerlauf**: 90 s bei 75 % des Höchstgases, vergleicht Anfang, Mitte und Ende.
 
 Abbruch durch STOP, Leertaste, Esc, Taster, Drehen am Drehgeber, Gas im Browser oder jede Schutzabschaltung.
+Ohne Akku (unter 9 V) startet kein Test, und wird der Akku während eines Tests abgesteckt, bricht der Test ab.
+Sonst würde der Motor beim Wiedereinstecken mitten im Ablauf anlaufen.
 Die Seite muss offen bleiben (Verbindungsüberwachung). Dateiname: `schub_<Propeller>_<Profil>_<Datum>.csv`,
 bei Abbruch mit `_abgebrochen`.
 

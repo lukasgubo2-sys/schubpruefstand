@@ -42,6 +42,10 @@ constexpr unsigned long LOADCELL_TIMEOUT_MS = 1000;    // no value for this long
 // ---------- Automatic test (throttle profile sent by the web page) ----------
 constexpr size_t TEST_MAX_POINTS = 64;        // keyframes per profile
 constexpr float TEST_MAX_DURATION_S = 600.0f; // longest accepted profile
+// Below this the battery counts as unplugged: no test start, a running test is aborted.
+// Otherwise plugging the battery in mid-test would start the motor while hands are at the stand.
+constexpr float TEST_MIN_VOLTS = 9.0f;
+constexpr uint8_t TEST_LOW_VOLT_SAMPLES = 3; // consecutive measurements below TEST_MIN_VOLTS
 
 // ---------- Safety ----------
 // Throttle may rise at most this fast; lowering is always immediate.

@@ -185,6 +185,7 @@ static const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
 <script>
 const $ = id => document.getElementById(id);
 const CELLS = 4, MAX_POINTS = 30000, WINDOW_MS = 60000, CAP_G = __CAP__;
+const BUILD = '__BUILD__'; // firmware build this page came with
 const BATT_MAH = 2200, BATT_USABLE = 0.8; // 4S 2200 mAh, use at most 80 % for flight time estimates
 const MIN_W_FOR_EFF = 5;                   // below this power g/W is meaningless
 let hist = [];  // live samples {t (ms), out, target, v, a, w, g, eff}; g/eff null without load cell
@@ -405,7 +406,8 @@ function finishTest(endState) {
   const t = test; test = null;
   if (!done) recName += '_abgebrochen';
   $('testBar').style.width = done ? '100%' : $('testBar').style.width;
-  $('testInfo').textContent = done ? t.prof.name + ' abgeschlossen.' : t.prof.name + ' abgebrochen' + (lastData && lastData.stop ? ' (' + (STOP_TEXT[lastData.stop] || lastData.stop) + ')' : '') + '.';
+  $('testInfo').textContent = done ? t.prof.name + ' abgeschlossen.' : t.prof.name + ' abgebrochen' + (!lastData ? '' : lastData.stop ? ' (' + (STOP_TEXT[lastData.stop] || lastData.stop) + ')'
+    : lastData.v < 9 ? ' (kein Akku angesteckt)' : '') + '.';
   lastResult = evaluate(t, done);
   showResult(lastResult);
   if (rec.length) recCsv();
@@ -521,8 +523,10 @@ async function poll() {
     st.className = d.stop ? 'stop' : '';
     if (lastT !== null && d.t < lastT) bootNote = 'ESP neu gestartet (' + d.boot + ') um ' + new Date().toLocaleTimeString();
     lastT = d.t;
-    $('conn').textContent = bootNote ? 'verbunden · ' + bootNote : 'verbunden';
-    $('conn').className = bootNote ? 'bad' : '';
+    const stale = d.build && d.build !== BUILD;
+    $('conn').textContent = stale ? 'Neue Firmware auf dem ESP: bitte Seite neu laden (F5)'
+      : bootNote ? 'verbunden · ' + bootNote : 'verbunden';
+    $('conn').className = stale || bootNote ? 'bad' : '';
     if (!dragging && Date.now() - lastUserMs > 1000) { thr.value = d.target; showThr(d.target); }
     // Every ESP measurement since the last poll, oldest first (the ESP buffers the last 6 s).
     if (d.seq < lastSeq) lastSeq = 0; // ESP rebooted, its counter starts again
