@@ -1,14 +1,17 @@
 // Thrust test stand: ESC throttle via rotary encoder or browser, OLED display,
-// battery current / voltage / power via INA226 and an external 100 A shunt.
+// battery current / voltage / power via INA226 and an external 100 A shunt,
+// thrust via a 5 kg load cell and HX711.
 // Serial output is CSV for later analysis (thrust per watt etc.).
 //
 // Safety: throttle ramps up at a limited rate, the encoder button / browser
-// STOP and an overcurrent limit stop the motor at once, and browser control
-// stops when the page stops polling.
+// STOP, an overcurrent limit and a load cell overload limit stop the motor at
+// once, and browser control stops when the page stops polling.
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
+#include <HX711.h>
 #include <INA226.h>
+#include <Preferences.h>
 #include <U8g2lib.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -32,6 +35,8 @@ namespace {
 // OLED 0.91" 128x32 SSD1306 on the hardware I2C bus shared with the INA226.
 U8G2_SSD1306_128X32_UNIVISION_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE, PIN_SCL, PIN_SDA);
 INA226 ina(INA226_ADDR, &Wire);
+HX711 hx;
+Preferences prefs; // calibration factor of the load cell, survives restarts
 WebServer server(HTTP_PORT);
 
 // ---------- Rotary encoder ----------
@@ -40,7 +45,7 @@ volatile uint8_t encState = 0;
 int32_t lastDetent = 0;
 
 // ---------- Throttle state (owned by loop(), read by the web task) ----------
-enum class StopReason : uint8_t { None, Button, Web, Overcurrent, WebLost };
+enum class StopReason : uint8_t { None, Button, Web, Overcurrent, WebLost, Overload };
 
 std::atomic<int> targetPct{0};      // setpoint from encoder or browser
 std::atomic<float> outPct{0.0f};    // ramped value sent to the ESC
@@ -61,6 +66,22 @@ std::atomic<float> busVolts{0.0f};
 std::atomic<float> amps{0.0f};
 std::atomic<float> watts{0.0f};
 std::atomic<float> peakAmps{0.0f};
+
+// ---------- Load cell (written by loop(), read by the web task) ----------
+// Missing: no HX711 answer. Run: normal. Tare / Cal: averaging for zero / scale.
+enum class LcState : uint8_t { Missing, Run, Tare, Cal };
+std::atomic<uint8_t> lcState{static_cast<uint8_t>(LcState::Missing)};
+std::atomic<int32_t> lcRaw{0};    // latest raw HX711 value
+std::atomic<float> thrustG{NAN};  // NAN until tared and calibrated
+int32_t lcOffset = 0;             // raw value at zero load (tare)
+std::atomic<float> lcScale{0.0f}; // raw counts per gram, 0 = not calibrated
+bool lcTared = false;
+float lcCalWeightG = 0.0f;
+int64_t lcSum = 0;
+uint8_t lcCount = 0;
+unsigned long lcLastValueMs = 0;
+std::atomic<bool> webTareReq{false};
+std::atomic<float> webCalReqG{0.0f}; // > 0: calibrate with this weight
 
 std::atomic<uint32_t> measureMs{0}; // time of the latest measurement, lets the browser skip repeats
 unsigned long lastMeasureMs = 0;
@@ -92,6 +113,8 @@ const char *reasonName(StopReason r) {
     return "Overcurrent";
   case StopReason::WebLost:
     return "WebLost";
+  case StopReason::Overload:
+    return "Overload";
   default:
     return "";
   }
@@ -104,6 +127,8 @@ const char *reasonShort(StopReason r) {
     return "IMAX";
   case StopReason::WebLost:
     return "WLAN";
+  case StopReason::Overload:
+    return "LAST";
   default:
     return "STOP";
   }
@@ -198,14 +223,18 @@ void drawMain() {
   u8g2.setFont(u8g2_font_logisoso22_tr);
   u8g2.drawStr(0, 31, buf);
 
-  // Right: current, voltage, power
+  // Right: current, voltage, thrust (power while the load cell is not ready)
   u8g2.setFont(u8g2_font_6x10_tr);
   if (inaOk) {
     snprintf(buf, sizeof(buf), "%5.1f A", static_cast<double>(amps.load()));
     u8g2.drawStr(74, 9, buf);
     snprintf(buf, sizeof(buf), "%5.2f V", static_cast<double>(busVolts.load()));
     u8g2.drawStr(74, 20, buf);
-    snprintf(buf, sizeof(buf), "%5.0f W", static_cast<double>(watts.load()));
+    const float g = thrustG.load();
+    if (isnan(g))
+      snprintf(buf, sizeof(buf), "%5.0f W", static_cast<double>(watts.load()));
+    else
+      snprintf(buf, sizeof(buf), "%5.0f g", static_cast<double>(g));
     u8g2.drawStr(74, 31, buf);
   } else {
     u8g2.drawStr(74, 9, "INA226");
@@ -265,10 +294,112 @@ void measure() {
   if (a > OVERCURRENT_A)
     emergencyStop(StopReason::Overcurrent);
 
-  // CSV: time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A
-  Serial.printf("%lu,%.1f,%.3f,%.2f,%.1f,%.2f\n", millis(), static_cast<double>(outPct.load()),
+  // CSV: time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g (empty without load cell)
+  char thrust[16] = "";
+  const float g = thrustG.load();
+  if (!isnan(g))
+    snprintf(thrust, sizeof(thrust), "%.1f", static_cast<double>(g));
+  Serial.printf("%lu,%.1f,%.3f,%.2f,%.1f,%.2f,%s\n", millis(), static_cast<double>(outPct.load()),
                 static_cast<double>(v), static_cast<double>(a), static_cast<double>(v * a),
-                static_cast<double>(peakAmps.load()));
+                static_cast<double>(peakAmps.load()), thrust);
+}
+
+// ---------- Load cell ----------
+std::atomic<const char *> lcNote{
+    ""}; // result of the last tare / calibration, shown on the web page
+
+bool motorIdle() {
+  return targetPct.load() == 0 && outPct.load() == 0.0f;
+}
+
+void startLcAverage(LcState mode) {
+  lcSum = 0;
+  lcCount = 0;
+  lcState = static_cast<uint8_t>(mode);
+}
+
+void setupLoadCell() {
+  // fastProcessor: 1 us clock pulses, the ESP32 would otherwise be too fast for the HX711.
+  hx.begin(PIN_HX_DOUT, PIN_HX_SCK, true, false);
+  prefs.begin("schub", false);
+  lcScale = prefs.getFloat("lcScale", 0.0f);
+  lcLastValueMs = millis();
+  Serial.printf("# Load cell scale: %.3f counts/g%s\n", static_cast<double>(lcScale.load()),
+                lcScale.load() == 0.0f ? " (not calibrated)" : "");
+}
+
+// Finish a tare or calibration once enough values are averaged.
+void finishLcAverage(LcState mode) {
+  const int32_t avg = static_cast<int32_t>(lcSum / lcCount);
+  if (mode == LcState::Tare) {
+    lcOffset = avg;
+    lcTared = true;
+    lcNote = "Tara fertig";
+    Serial.printf("# Load cell tare: offset %ld\n", static_cast<long>(avg));
+  } else {
+    const float scale = static_cast<float>(avg - lcOffset) / lcCalWeightG;
+    // A 5 kg cell gives several hundred counts per gram; almost no change means no weight.
+    if (fabsf(scale) < 1.0f) {
+      lcNote = "Kalibrierung fehlgeschlagen: kaum Ausschlag, Gewicht aufgelegt?";
+      Serial.printf("# Load cell calibration failed, scale %.3f\n", static_cast<double>(scale));
+    } else {
+      lcScale = scale;
+      prefs.putFloat("lcScale", scale);
+      lcNote = "Kalibriert und gespeichert";
+      Serial.printf("# Load cell calibrated: %.3f counts/g with %.0f g\n",
+                    static_cast<double>(scale), static_cast<double>(lcCalWeightG));
+    }
+  }
+  lcState = static_cast<uint8_t>(LcState::Run);
+}
+
+// Reads the HX711 only when it has a value ready, so the loop never waits for it.
+void serviceLoadCell(unsigned long now) {
+  const auto state = static_cast<LcState>(lcState.load());
+
+  // Browser requests (only accepted with the motor at standstill)
+  if (webTareReq.exchange(false) && motorIdle() && state == LcState::Run)
+    startLcAverage(LcState::Tare);
+  const float calG = webCalReqG.exchange(0.0f);
+  if (calG > 0.0f && motorIdle() && lcTared && state == LcState::Run) {
+    lcCalWeightG = calG;
+    startLcAverage(LcState::Cal);
+  }
+
+  if (!hx.is_ready()) {
+    if (state != LcState::Missing && now - lcLastValueMs > LOADCELL_TIMEOUT_MS) {
+      lcState = static_cast<uint8_t>(LcState::Missing);
+      thrustG = NAN;
+      Serial.println("# HX711 missing");
+    }
+    return;
+  }
+  const int32_t raw = static_cast<int32_t>(hx.read());
+  lcLastValueMs = now;
+  lcRaw = raw;
+
+  if (state == LcState::Missing) {
+    Serial.println("# HX711 found");
+    // Zero automatically, but only when nothing is pushing on the cell.
+    if (motorIdle())
+      startLcAverage(LcState::Tare);
+    else
+      lcState = static_cast<uint8_t>(LcState::Run);
+  }
+
+  const auto mode = static_cast<LcState>(lcState.load());
+  if (mode == LcState::Tare || mode == LcState::Cal) {
+    lcSum += raw;
+    if (++lcCount >= LOADCELL_AVG_SAMPLES)
+      finishLcAverage(mode);
+  }
+
+  const float scale = lcScale.load();
+  const float g = (lcTared && scale != 0.0f) ? static_cast<float>(raw - lcOffset) / scale : NAN;
+  thrustG = g;
+
+  if (!isnan(g) && g > LOADCELL_STOP_G && !motorIdle())
+    emergencyStop(StopReason::Overload);
 }
 
 // ---------- Web interface (runs in its own task) ----------
@@ -276,16 +407,25 @@ String webPage;
 
 void handleData() {
   lastWebPollMs = millis(); // heartbeat for browser control
-  char json[256];
+  static const char *const lcNames[] = {"missing", "ok", "tare", "cal"};
+  char thrust[16] = "null";
+  const float g = thrustG.load();
+  if (!isnan(g))
+    snprintf(thrust, sizeof(thrust), "%.1f", static_cast<double>(g));
+  char json[448];
   snprintf(json, sizeof(json),
            "{\"t\":%lu,\"mt\":%lu,\"out\":%.1f,\"target\":%d,\"v\":%.3f,\"a\":%.2f,\"w\":%.1f,"
-           "\"peak\":%.2f,\"ina\":%s,\"stop\":\"%s\",\"src\":\"%s\",\"boot\":\"%s\"}",
+           "\"peak\":%.2f,\"ina\":%s,\"stop\":\"%s\",\"src\":\"%s\",\"boot\":\"%s\","
+           "\"g\":%s,\"lc\":\"%s\",\"lcCal\":%s,\"lcRaw\":%ld,\"lcNote\":\"%s\","
+           "\"lcScale\":%.3f,\"lcOffset\":%ld}",
            millis(), static_cast<unsigned long>(measureMs.load()),
            static_cast<double>(outPct.load()), targetPct.load(),
            static_cast<double>(busVolts.load()), static_cast<double>(amps.load()),
            static_cast<double>(watts.load()), static_cast<double>(peakAmps.load()),
            inaOk ? "true" : "false", reasonName(static_cast<StopReason>(stopReason.load())),
-           webControl ? "web" : "knob", resetReasonName());
+           webControl ? "web" : "knob", resetReasonName(), thrust, lcNames[lcState.load() & 3],
+           lcScale.load() != 0.0f ? "true" : "false", static_cast<long>(lcRaw.load()),
+           lcNote.load(), static_cast<double>(lcScale.load()), static_cast<long>(lcOffset));
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
 }
@@ -309,6 +449,42 @@ void handleStop() {
 void handleResetPeak() {
   webPeakResetReq = true;
   server.send(200, "text/plain", "ok");
+}
+
+// Tare and calibration only with the motor at standstill: thrust would falsify them.
+bool loadCellBusy() {
+  if (!motorIdle()) {
+    server.send(409, "text/plain; charset=utf-8", "Nur bei stehendem Motor");
+    return true;
+  }
+  if (static_cast<LcState>(lcState.load()) != LcState::Run) {
+    server.send(409, "text/plain; charset=utf-8", "Wägezelle nicht bereit");
+    return true;
+  }
+  return false;
+}
+
+void handleTare() {
+  if (loadCellBusy())
+    return;
+  webTareReq = true;
+  server.send(200, "text/plain; charset=utf-8", "Tara läuft (1 s) …");
+}
+
+void handleCalibrate() {
+  if (loadCellBusy())
+    return;
+  const float g = server.arg("g").toFloat();
+  if (g < LOADCELL_CAL_MIN_G || g > LOADCELL_CAPACITY_G) {
+    server.send(400, "text/plain; charset=utf-8", "Gewicht außerhalb des Bereichs");
+    return;
+  }
+  if (!lcTared) {
+    server.send(409, "text/plain; charset=utf-8", "Erst Tara ohne Last");
+    return;
+  }
+  webCalReqG = g;
+  server.send(200, "text/plain; charset=utf-8", "Kalibrierung läuft (1 s) …");
 }
 
 void webTask(void *) {
@@ -341,12 +517,15 @@ void setupWeb() {
   webPage.replace("__RAMP__", String(RAMP_UP_PCT_PER_S, 0));
   webPage.replace("__OC__", String(OVERCURRENT_A, 0));
   webPage.replace("__TO__", String(WEB_TIMEOUT_MS / 1000.0f, 1));
+  webPage.replace("__CAP__", String(LOADCELL_CAPACITY_G, 0));
 
   server.on("/", HTTP_GET, [] { server.send(200, "text/html; charset=utf-8", webPage); });
   server.on("/data", HTTP_GET, handleData);
   server.on("/throttle", HTTP_POST, handleThrottle);
   server.on("/stop", HTTP_POST, handleStop);
   server.on("/resetpeak", HTTP_POST, handleResetPeak);
+  server.on("/tare", HTTP_POST, handleTare);
+  server.on("/calibrate", HTTP_POST, handleCalibrate);
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(MDNS_NAME);
@@ -388,6 +567,7 @@ void setup() {
   writeEsc(0.0f);
   drawMessage("ESC arming...");
   inaOk = setupIna();
+  setupLoadCell();
   setupWeb();
   delay(ARM_TIME_MS);
 
@@ -396,7 +576,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_SW), stopISR, FALLING);
 
   Serial.printf("# Reset reason: %s\n", resetReasonName());
-  Serial.println("time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A");
+  Serial.println("time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g");
   lastRampMs = millis();
   drawMain();
 }
@@ -441,6 +621,8 @@ void loop() {
     setTarget(targetPct + delta * STEP_PERCENT, false);
 
   updateRamp(now);
+
+  serviceLoadCell(now);
 
   if (inaOk && now - lastMeasureMs >= MEASURE_INTERVAL_MS) {
     lastMeasureMs = now;

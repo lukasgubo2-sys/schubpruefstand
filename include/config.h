@@ -13,6 +13,9 @@ constexpr uint8_t PIN_ENC_SW = 3; // rotary encoder push button
 constexpr uint8_t PIN_SDA = 6;    // I2C bus: OLED (0x3C) + INA226 (0x40)
 constexpr uint8_t PIN_SCL = 7;
 
+constexpr uint8_t PIN_HX_DOUT = 20; // HX711 DT (data out of the HX711)
+constexpr uint8_t PIN_HX_SCK = 14;  // HX711 SCK (clock from the ESP); 21 is only an inner pad
+
 constexpr uint32_t I2C_CLOCK_HZ = 400000;
 
 // ---------- ESC ----------
@@ -27,6 +30,14 @@ constexpr unsigned long ARM_TIME_MS = 3000;
 constexpr uint8_t INA226_ADDR = 0x40;
 constexpr float SHUNT_OHM = 0.00075f;
 constexpr float SHUNT_MAX_A = 100.0f;
+
+// ---------- Load cell (5 kg bar) with HX711 ----------
+// The HX711 module delivers 10 values/s (RATE pin low, default) or 80/s.
+constexpr float LOADCELL_CAPACITY_G = 5000.0f;
+constexpr float LOADCELL_STOP_G = LOADCELL_CAPACITY_G; // stop the motor above this thrust
+constexpr uint8_t LOADCELL_AVG_SAMPLES = 10;           // values averaged for tare / calibration
+constexpr float LOADCELL_CAL_MIN_G = 50.0f;            // smallest accepted calibration weight
+constexpr unsigned long LOADCELL_TIMEOUT_MS = 1000;    // no value for this long = HX711 missing
 
 // ---------- Safety ----------
 // Throttle may rise at most this fast; lowering is always immediate.

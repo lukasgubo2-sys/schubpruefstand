@@ -21,6 +21,15 @@ Getesteter Antrieb: SURPASS HOBBY C3536 1300 KV, Hobbywing Skywalker V2 50 A, 4S
 | GPIO1 / GPIO2 | Drehgeber A (CLK) / B (DT) |
 | GPIO3 | Drehgeber-Taster, gegen GND |
 | GPIO6 / GPIO7 | I²C SDA / SCL: OLED 0x3C, INA226 0x40 |
+| GPIO20 / GPIO14 | HX711 DT / SCK (Wägezelle 5 kg) |
+
+HX711: VCC an 3V3, GND an GND. Wägezelle an den HX711: Rot E+, Schwarz E−, Weiß A−, Grün A+.
+Das Modul liefert ab Werk 10 Werte/s (RATE an GND); das reicht, weil auch der INA226 10-mal pro Sekunde gelesen wird.
+
+Wägezelle kalibrieren (Weboberfläche, Bereich „Wägezelle“, nur bei stehendem Motor):
+ohne Last „Tara“, dann ein bekanntes Gewicht in Schubrichtung anhängen, Gewicht eintragen, „kalibrieren“.
+Der Faktor wird im ESP gespeichert (NVS), die Tara macht der ESP bei jedem Start selbst.
+Über 5000 g Schub stoppt der Motor (Display `LAST`).
 
 INA226 (CJMCU-226): VCC an 3V3, GND an gemeinsame Masse (Akku-Minus + ESP-GND),
 IN+ an die Akku-Seite, IN− an die ESC-Seite des Shunts (Kelvin-Messschrauben), VBUS an IN−.
@@ -31,7 +40,7 @@ IN+ an die Akku-Seite, IN− an die ESC-Seite des Shunts (Kelvin-Messschrauben),
   Weiterfahren durch erneutes Hochdrehen.
 - Taster beim Einschalten gedrückt halten: ESC-Kalibrierung (Max, dann Min).
 - Serieller Monitor (115200 Baud) gibt CSV aus:
-  `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A`, Stopps als Zeile `# STOP <Grund>`.
+  `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g`, Stopps als Zeile `# STOP <Grund>`.
 - Ein negativer Strom bedeutet, dass IN+ und IN− vertauscht sind.
 
 ## Sicherheit
@@ -56,7 +65,8 @@ lässt sich der Motor nur am Drehgeber wieder starten.
 
 Aufzeichnung: „Aufzeichnung starten“ leert die Diagramme und setzt die Stromspitze zurück, „beenden“ hält an,
 danach „CSV herunterladen“ (Semikolon, Dezimalkomma, für Excel). Die Daten liegen nur im Browser, bis sie
-heruntergeladen sind. Spalten: `Zeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Steuerung;Stopp;Ereignis`.
+heruntergeladen sind. Spalten: `Zeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Schub_g;Effizienz_g_W;Steuerung;Stopp;Ereignis`.
+Die Kennlinie lässt sich umschalten: Schub über Gas, Schub über Leistung, Effizienz (g/W) über Schub, Strom über Gas.
 
 `original/sketch_oct22a.ino` ist der ursprüngliche Arduino-IDE-Sketch vor dem INA226-Umbau.
 
