@@ -60,6 +60,23 @@ std::atomic<bool> webStopReq{false};
 std::atomic<bool> webPeakResetReq{false};
 std::atomic<uint32_t> lastWebPollMs{0};
 
+// ---------- Automatic test: keyframes (time s, throttle %) interpolated linearly ----------
+struct TestPoint {
+  float t;
+  float pct;
+};
+enum class TestEnd : uint8_t { None, Done, Aborted };
+TestPoint testPts[TEST_MAX_POINTS]; // owned by loop()
+size_t testCount = 0;
+TestPoint testReqPts[TEST_MAX_POINTS]; // written by the web task while testStartReq is false
+size_t testReqCount = 0;
+std::atomic<bool> testStartReq{false};
+std::atomic<bool> testRun{false};
+std::atomic<float> testElapsedS{0.0f};
+std::atomic<float> testDurationS{0.0f};
+std::atomic<uint8_t> testEnd{0}; // TestEnd of the last test
+unsigned long testStartMs = 0;
+
 // ---------- Measurement (written by loop(), read by the web task) ----------
 bool inaOk = false;
 std::atomic<float> busVolts{0.0f};
@@ -170,12 +187,34 @@ void writeEsc(float pct) {
   writeUs(ESC_MIN_US + static_cast<int>(lroundf(pct * (ESC_MAX_US - ESC_MIN_US) / 100.0f)));
 }
 
+// Ends a running automatic test; the throttle is left to the caller.
+void endTest(bool completed, const char *why) {
+  if (!testRun)
+    return;
+  testRun = false;
+  testEnd = static_cast<uint8_t>(completed ? TestEnd::Done : TestEnd::Aborted);
+  Serial.printf("# TEST %s%s\n", completed ? "done" : "aborted: ", completed ? "" : why);
+}
+
+// Throttle of the test profile at time t (linear between keyframes).
+float testTargetAt(float t) {
+  for (size_t i = 1; i < testCount; ++i) {
+    if (t <= testPts[i].t) {
+      const float span = testPts[i].t - testPts[i - 1].t;
+      const float f = span > 0.0f ? (t - testPts[i - 1].t) / span : 1.0f;
+      return testPts[i - 1].pct + f * (testPts[i].pct - testPts[i - 1].pct);
+    }
+  }
+  return 0.0f;
+}
+
 // Throttle to 0 at once and remember why. Raising the throttle again clears it.
 void emergencyStop(StopReason reason) {
   targetPct = 0;
   outPct = 0.0f;
   writeEsc(0.0f);
   webControl = false;
+  endTest(false, reasonName(reason));
   if (static_cast<StopReason>(stopReason.load()) != reason) {
     stopReason = static_cast<uint8_t>(reason);
     Serial.printf("# STOP %s\n", reasonName(reason));
@@ -218,6 +257,8 @@ void drawMain() {
   const auto reason = static_cast<StopReason>(stopReason.load());
   if (reason != StopReason::None)
     snprintf(buf, sizeof(buf), "%s", reasonShort(reason));
+  else if (testRun && outPct < 0.5f)
+    snprintf(buf, sizeof(buf), "AUTO"); // automatic test about to start the motor
   else
     snprintf(buf, sizeof(buf), "%ld%%", lroundf(outPct));
   u8g2.setFont(u8g2_font_logisoso22_tr);
@@ -412,12 +453,14 @@ void handleData() {
   const float g = thrustG.load();
   if (!isnan(g))
     snprintf(thrust, sizeof(thrust), "%.1f", static_cast<double>(g));
-  char json[448];
+  static const char *const testEndNames[] = {"", "done", "aborted"};
+  char json[640];
   snprintf(json, sizeof(json),
            "{\"t\":%lu,\"mt\":%lu,\"out\":%.1f,\"target\":%d,\"v\":%.3f,\"a\":%.2f,\"w\":%.1f,"
            "\"peak\":%.2f,\"ina\":%s,\"stop\":\"%s\",\"src\":\"%s\",\"boot\":\"%s\","
            "\"g\":%s,\"lc\":\"%s\",\"lcCal\":%s,\"lcRaw\":%ld,\"lcNote\":\"%s\","
-           "\"lcScale\":%.3f,\"lcOffset\":%ld}",
+           "\"lcScale\":%.3f,\"lcOffset\":%ld,"
+           "\"test\":%s,\"testT\":%.2f,\"testDur\":%.1f,\"testEnd\":\"%s\"}",
            millis(), static_cast<unsigned long>(measureMs.load()),
            static_cast<double>(outPct.load()), targetPct.load(),
            static_cast<double>(busVolts.load()), static_cast<double>(amps.load()),
@@ -425,7 +468,9 @@ void handleData() {
            inaOk ? "true" : "false", reasonName(static_cast<StopReason>(stopReason.load())),
            webControl ? "web" : "knob", resetReasonName(), thrust, lcNames[lcState.load() & 3],
            lcScale.load() != 0.0f ? "true" : "false", static_cast<long>(lcRaw.load()),
-           lcNote.load(), static_cast<double>(lcScale.load()), static_cast<long>(lcOffset));
+           lcNote.load(), static_cast<double>(lcScale.load()), static_cast<long>(lcOffset),
+           testRun ? "true" : "false", static_cast<double>(testElapsedS.load()),
+           static_cast<double>(testDurationS.load()), testEndNames[testEnd.load() % 3]);
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
 }
@@ -469,6 +514,60 @@ void handleTare() {
     return;
   webTareReq = true;
   server.send(200, "text/plain; charset=utf-8", "Tara läuft (1 s) …");
+}
+
+// POST /test/start, p = "t:pct,t:pct,..." (seconds, percent). Starts at t = 0,
+// times strictly increasing, ends at 0 %. Executed by loop() with all safety stops active.
+void handleTestStart() {
+  auto reject = [](int code, const char *msg) {
+    server.send(code, "text/plain; charset=utf-8", msg);
+  };
+  if (testRun || testStartReq) {
+    reject(409, "Ein Test läuft bereits");
+    return;
+  }
+  if (!motorIdle()) {
+    reject(409, "Test nur bei stehendem Motor starten");
+    return;
+  }
+  if (static_cast<StopReason>(stopReason.load()) == StopReason::Button) {
+    reject(409, "Nach dem Not-Aus am Taster erst am Drehgeber freigeben");
+    return;
+  }
+  const String arg = server.arg("p");
+  const char *s = arg.c_str();
+  size_t n = 0;
+  while (*s != '\0') {
+    char *end = nullptr;
+    const float t = strtof(s, &end);
+    if (end == s || *end != ':' || n >= TEST_MAX_POINTS) {
+      reject(400, "Ablauf ungültig");
+      return;
+    }
+    s = end + 1;
+    const float pct = strtof(s, &end);
+    if (end == s || pct < 0.0f || pct > 100.0f || t > TEST_MAX_DURATION_S ||
+        (n == 0 ? t != 0.0f : t <= testReqPts[n - 1].t)) {
+      reject(400, "Ablauf ungültig");
+      return;
+    }
+    testReqPts[n++] = {t, pct};
+    s = end;
+    if (*s == ',')
+      ++s;
+    else if (*s != '\0') {
+      reject(400, "Ablauf ungültig");
+      return;
+    }
+  }
+  if (n < 2 || testReqPts[n - 1].pct != 0.0f) {
+    reject(400, "Ablauf muss bei 0 % enden");
+    return;
+  }
+  testReqCount = n;
+  testStartReq = true;
+  lastWebPollMs = millis();
+  server.send(200, "text/plain; charset=utf-8", "Test startet");
 }
 
 void handleCalibrate() {
@@ -526,6 +625,7 @@ void setupWeb() {
   server.on("/resetpeak", HTTP_POST, handleResetPeak);
   server.on("/tare", HTTP_POST, handleTare);
   server.on("/calibrate", HTTP_POST, handleCalibrate);
+  server.on("/test/start", HTTP_POST, handleTestStart);
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(MDNS_NAME);
@@ -595,8 +695,10 @@ void loop() {
   // Browser throttle request. Local control has priority: after a stop with
   // the encoder button, only the encoder can start the motor again.
   const int req = webThrottleReq.exchange(-1);
-  if (req >= 0 && !(req > 0 && static_cast<StopReason>(stopReason.load()) == StopReason::Button))
+  if (req >= 0 && !(req > 0 && static_cast<StopReason>(stopReason.load()) == StopReason::Button)) {
+    endTest(false, "manual throttle"); // moving the slider takes over from a running test
     setTarget(req, true);
+  }
 
   if (webPeakResetReq.exchange(false))
     peakAmps = 0.0f;
@@ -617,8 +719,46 @@ void loop() {
       webAge > static_cast<int32_t>(WEB_TIMEOUT_MS))
     emergencyStop(StopReason::WebLost);
 
-  if (delta != 0)
+  // Start a requested test (checked again here: the state may have changed since the request)
+  if (testStartReq.load()) {
+    memcpy(testPts, testReqPts, sizeof(TestPoint) * testReqCount);
+    testCount = testReqCount;
+    testStartReq = false;
+    if (motorIdle() && static_cast<StopReason>(stopReason.load()) != StopReason::Button) {
+      testStartMs = now;
+      testElapsedS = 0.0f;
+      testDurationS = testPts[testCount - 1].t;
+      testEnd = static_cast<uint8_t>(TestEnd::None);
+      stopReason = static_cast<uint8_t>(StopReason::None);
+      webControl = true;
+      testRun = true;
+      // Zero the load cell right before the run (profiles start with a few seconds at 0 %).
+      if (static_cast<LcState>(lcState.load()) == LcState::Run)
+        startLcAverage(LcState::Tare);
+      Serial.printf("# TEST start, %u points, %.0f s\n", static_cast<unsigned>(testCount),
+                    static_cast<double>(testDurationS.load()));
+    }
+  }
+
+  // Run the test profile; stops above have already ended it if needed.
+  if (testRun) {
+    const float t = static_cast<float>(now - testStartMs) / 1000.0f;
+    testElapsedS = t;
+    if (t >= testDurationS) {
+      targetPct = 0;
+      webControl = false;
+      endTest(true, "");
+    } else {
+      targetPct = static_cast<int>(lroundf(testTargetAt(t)));
+      webControl = true;
+    }
+  }
+
+  // Local control has priority: turning the encoder ends a running test.
+  if (delta != 0) {
+    endTest(false, "encoder");
     setTarget(targetPct + delta * STEP_PERCENT, false);
+  }
 
   updateRamp(now);
 

@@ -2,7 +2,7 @@
 
 Schubprüfstand für RC-Antriebe: Gas über einen Drehgeber oder den Browser an den ESC, Anzeige auf einem OLED 128×32,
 Strom, Spannung und Leistung über einen INA226 mit externem Shunt (100 A / 75 mV = 0,75 mΩ).
-Weboberfläche mit Live-Werten, Diagrammen und CSV-Aufzeichnung.
+Weboberfläche mit Live-Werten, Diagrammen, CSV-Aufzeichnung und automatischen Testabläufen.
 
 > **Achtung:** Ein Propeller an einem Brushless-Motor kann schwere Verletzungen verursachen.
 > Prüfstand fest montieren, Propeller abdecken, nie in die Propellerebene greifen,
@@ -28,7 +28,9 @@ Das Modul liefert ab Werk 10 Werte/s (RATE an GND); das reicht, weil auch der IN
 
 Wägezelle kalibrieren (Weboberfläche, Bereich „Wägezelle“, nur bei stehendem Motor):
 ohne Last „Tara“, dann ein bekanntes Gewicht in Schubrichtung anhängen, Gewicht eintragen, „kalibrieren“.
-Der Faktor wird im ESP gespeichert (NVS), die Tara macht der ESP bei jedem Start selbst.
+Der Faktor wird im ESP gespeichert (NVS). Die Tara macht der ESP bei jedem Start und vor jedem automatischen Test selbst,
+die Weboberfläche zusätzlich beim Start einer Aufzeichnung (nur bei stehendem Motor).
+Der Nullpunkt hängt von der Einbaulage ab (Eigengewicht der Zelle), deshalb im eingebauten Zustand tarieren.
 Über 5000 g Schub stoppt der Motor (Display `LAST`).
 
 INA226 (CJMCU-226): VCC an 3V3, GND an gemeinsame Masse (Akku-Minus + ESP-GND),
@@ -40,7 +42,8 @@ IN+ an die Akku-Seite, IN− an die ESC-Seite des Shunts (Kelvin-Messschrauben),
   Weiterfahren durch erneutes Hochdrehen.
 - Taster beim Einschalten gedrückt halten: ESC-Kalibrierung (Max, dann Min).
 - Serieller Monitor (115200 Baud) gibt CSV aus:
-  `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g`, Stopps als Zeile `# STOP <Grund>`.
+  `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g`, Stopps als Zeile `# STOP <Grund>`,
+  automatische Tests als `# TEST start …`, `# TEST done` bzw. `# TEST aborted: <Grund>`.
 - Ein negativer Strom bedeutet, dass IN+ und IN− vertauscht sind.
 
 ## Sicherheit
@@ -58,15 +61,35 @@ Werte in `include/config.h`.
 2. Nach dem Verbinden zeigt das OLED kurz die IP-Adresse, der serielle Monitor ebenfalls.
 3. Im Browser `http://<IP>/` oder `http://schubpruefstand.local/` öffnen.
 
-Die Seite zeigt Gas, Strom, Spannung und Leistung live, einen Verlauf der letzten 60 s und Strom über Gas.
+Die Seite zeigt Gas, Schub, Strom, Spannung und Leistung live und als Verlauf der letzten 60 s
+(untereinander mit gemeinsamer Zeitachse), dazu eine umschaltbare Kennlinie.
 Gas per Schieberegler, STOP per Knopf, Leertaste oder Esc.
 Drehgeber und Browser steuern gleichberechtigt, die letzte Eingabe zählt. Nach dem Not-Aus am Taster
 lässt sich der Motor nur am Drehgeber wieder starten.
 
 Aufzeichnung: „Aufzeichnung starten“ leert die Diagramme und setzt die Stromspitze zurück, „beenden“ hält an,
 danach „CSV herunterladen“ (Semikolon, Dezimalkomma, für Excel). Die Daten liegen nur im Browser, bis sie
-heruntergeladen sind. Spalten: `Zeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Schub_g;Effizienz_g_W;Steuerung;Stopp;Ereignis`.
+heruntergeladen sind. Spalten: `Zeit_s;Testzeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Schub_g;Effizienz_g_W;Steuerung;Stopp;Ereignis`
+(`Testzeit_s` nur während eines automatischen Tests).
 Die Kennlinie lässt sich umschalten: Schub über Gas, Schub über Leistung, Effizienz (g/W) über Schub, Strom über Gas.
+
+### Automatischer Test
+
+Profil und Höchstgas wählen, optional den Propeller eintragen, „Test starten“, Sicherheitsabfrage bestätigen.
+Der Ablauf (Stützpunkte Zeit/Gas) läuft auf dem ESP: 3 s Countdown mit Tara, dann fährt der Motor das Profil
+ab, Rampenbegrenzung und alle Stopps gelten weiter. Die Aufzeichnung startet und endet automatisch, am Ende wird
+die CSV heruntergeladen und das Ergebnis angezeigt: Verlauf des ganzen Tests, Mittelwerte je Abschnitt,
+Höchstwerte, Verbrauch in mAh/Wh.
+
+- **Stufentest**: 10 Stufen bis zum Höchstgas, je 4 s halten, ausgewertet die letzten 2 s. Abgeschlossene
+  Stufentests landen im Propellervergleich (im Browser gespeichert).
+- **Flugprofil**: Rollen, Start, Steigflug, Reiseflug, Manöver, Sinkflug, Landeanflug (110 s), mit
+  Flugzeit-Schätzung für 2200 mAh bei 80 % Nutzung.
+- **Dauerlauf**: 90 s bei 75 % des Höchstgases, vergleicht Anfang, Mitte und Ende.
+
+Abbruch durch STOP, Leertaste, Esc, Taster, Drehen am Drehgeber, Gas im Browser oder jede Schutzabschaltung.
+Die Seite muss offen bleiben (Verbindungsüberwachung). Dateiname: `schub_<Propeller>_<Profil>_<Datum>.csv`,
+bei Abbruch mit `_abgebrochen`.
 
 `original/sketch_oct22a.ino` ist der ursprüngliche Arduino-IDE-Sketch vor dem INA226-Umbau.
 

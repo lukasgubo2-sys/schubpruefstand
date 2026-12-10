@@ -39,6 +39,10 @@ constexpr uint8_t LOADCELL_AVG_SAMPLES = 10;           // values averaged for ta
 constexpr float LOADCELL_CAL_MIN_G = 50.0f;            // smallest accepted calibration weight
 constexpr unsigned long LOADCELL_TIMEOUT_MS = 1000;    // no value for this long = HX711 missing
 
+// ---------- Automatic test (throttle profile sent by the web page) ----------
+constexpr size_t TEST_MAX_POINTS = 64;        // keyframes per profile
+constexpr float TEST_MAX_DURATION_S = 600.0f; // longest accepted profile
+
 // ---------- Safety ----------
 // Throttle may rise at most this fast; lowering is always immediate.
 constexpr float RAMP_UP_PCT_PER_S = 20.0f;
