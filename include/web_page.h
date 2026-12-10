@@ -266,6 +266,7 @@ for (const id of ['selXY', 'cmpMode', 'prof', 'maxPct', 'label']) {
 
 // ---------- Recording (kept in the browser) ----------
 let rec = [], recording = false, recStart = 0, recEnd = 0, recSaved = true, recLastT = null, recName = '';
+let recT0 = null, recOffset = 0; // ESP time of the first sample; shift after an ESP restart
 const fmtDur = ms => { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + z2(s % 60) + ' min'; };
 function recUi() {
   const b = $('rec');
@@ -279,7 +280,7 @@ function recUi() {
     : 'Keine Aufzeichnung';
 }
 function recBegin(name) {
-  rec = []; recLastT = null; recording = true; recSaved = false; recStart = Date.now(); recName = name;
+  rec = []; recLastT = null; recT0 = null; recOffset = 0; recording = true; recSaved = false; recStart = Date.now(); recName = name;
   hist = []; resetPeak(); draw(); recUi();
 }
 $('rec').addEventListener('click', () => {
@@ -288,12 +289,18 @@ $('rec').addEventListener('click', () => {
   if (lastData && lastData.out === 0 && lastData.target === 0) tareQuiet();
   recBegin('schub_' + stamp(new Date()));
 });
-function recAdd(d) {
+// p: one ESP measurement (time p.t in ms since ESP start), d: the poll it came with (control state)
+function recAdd(p, d, note) {
   if (!recording) return;
-  const event = recLastT !== null && d.t < recLastT ? 'ESP-Neustart ' + d.boot : '';
-  recLastT = d.t;
-  rec.push({ s:(Date.now() - recStart) / 1000, tt:d.test ? d.testT : null, out:d.out, target:d.target, v:d.v, a:d.a, w:d.w,
-             g:d.g, eff:effOf(d.g, d.w), src:d.src === 'web' ? 'Browser' : 'Drehgeber', stop:d.stop, event });
+  let event = note || '';
+  if (recT0 === null) recT0 = p.t;
+  if (recLastT !== null && p.t < recLastT) {
+    event = 'ESP-Neustart ' + d.boot;
+    recOffset = (rec.length ? rec[rec.length - 1].s * 1000 + 100 : 0) + recT0 - p.t;
+  }
+  recLastT = p.t;
+  rec.push({ s:(p.t + recOffset - recT0) / 1000, tt:p.tt, out:p.out, target:p.target, v:p.v, a:p.a, w:p.w,
+             g:p.g, eff:p.eff, src:d.test ? 'Automatik' : d.src === 'web' ? 'Browser' : 'Drehgeber', stop:d.stop, event });
 }
 function recCsv() {
   const rows = ['Zeit_s;Testzeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Schub_g;Effizienz_g_W;Steuerung;Stopp;Ereignis'];
@@ -480,13 +487,13 @@ function cmpUi() {
 const STOP_TEXT = { Button:'STOP (Taster)', Web:'STOP (Browser)', Overcurrent:'STOP: Überstrom!', WebLost:'STOP: Browser-Verbindung verloren',
                     Overload:'STOP: Wägezelle überlastet!' };
 const LC_TEXT = { missing:'HX711 nicht gefunden – Verdrahtung prüfen', tare:'Tara läuft …', cal:'Kalibriere …' };
-let lastData = null;
+let lastData = null, lastSeq = 0; // lastSeq: newest ESP sample received
 async function poll() {
   const t0 = Date.now();
   const ctl = new AbortController();
   const to = setTimeout(() => ctl.abort(), 1000);
   try {
-    const d = await (await fetch('/data', { signal:ctl.signal, cache:'no-store' })).json();
+    const d = await (await fetch('/data?since=' + lastSeq, { signal:ctl.signal, cache:'no-store' })).json();
     lastData = d; failCount = 0;
     $('vOut').textContent = d.out.toFixed(0) + ' %';
     $('vTarget').textContent = 'Soll ' + d.target + ' %';
@@ -517,14 +524,17 @@ async function poll() {
     $('conn').textContent = bootNote ? 'verbunden · ' + bootNote : 'verbunden';
     $('conn').className = bootNote ? 'bad' : '';
     if (!dragging && Date.now() - lastUserMs > 1000) { thr.value = d.target; showThr(d.target); }
-    if (d.ina) {
-      // One entry per ESP measurement (mt), polls in between repeat the same values.
-      if (hist.length && d.mt < hist[hist.length - 1].t) hist = []; // ESP rebooted
-      if (!hist.length || d.mt !== hist[hist.length - 1].t) {
-        hist.push({ t:d.mt, out:d.out, target:d.target, v:d.v, a:d.a, w:d.w, g:d.g, eff:effOf(d.g, d.w) });
-        if (hist.length > MAX_POINTS) hist.shift();
-        recAdd(d);
-      }
+    // Every ESP measurement since the last poll, oldest first (the ESP buffers the last 6 s).
+    if (d.seq < lastSeq) lastSeq = 0; // ESP rebooted, its counter starts again
+    let note = d.lost ? 'Lücke: ' + d.lost + ' Messpunkte fehlen' : '';
+    for (const [seq, ms, out, target, v, a, g, tt] of d.s) {
+      if (seq <= lastSeq) continue;
+      lastSeq = seq;
+      if (hist.length && ms < hist[hist.length - 1].t) hist = []; // ESP rebooted
+      const p = { t:ms, out, target, v, a, w:v * a, g, eff:effOf(g, v * a), tt };
+      hist.push(p);
+      if (hist.length > MAX_POINTS) hist.shift();
+      recAdd(p, d, note); note = '';
     }
     if (test) {
       if (d.test) test.seenRun = true;

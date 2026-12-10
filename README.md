@@ -71,6 +71,10 @@ Aufzeichnung: „Aufzeichnung starten“ leert die Diagramme und setzt die Strom
 danach „CSV herunterladen“ (Semikolon, Dezimalkomma, für Excel). Die Daten liegen nur im Browser, bis sie
 heruntergeladen sind. Spalten: `Zeit_s;Testzeit_s;Gas_Ist_%;Gas_Soll_%;Spannung_V;Strom_A;Leistung_W;Schub_g;Effizienz_g_W;Steuerung;Stopp;Ereignis`
 (`Testzeit_s` nur während eines automatischen Tests).
+Der ESP misst 10-mal pro Sekunde und hält die letzten 6,4 s in einem Puffer (`/data?since=<seq>`). Die Seite holt
+bei jeder Abfrage alle neuen Messungen ab, so fehlen auch bei langsamem WLAN keine Punkte. `Zeit_s` ist die
+Messzeit des ESP. Reißt die Verbindung länger ab, steht in `Ereignis` „Lücke: N Messpunkte fehlen“.
+`Steuerung` ist `Drehgeber`, `Browser` oder `Automatik`.
 Die Kennlinie lässt sich umschalten: Schub über Gas, Schub über Leistung, Effizienz (g/W) über Schub, Strom über Gas.
 
 ### Automatischer Test

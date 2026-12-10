@@ -102,6 +102,19 @@ std::atomic<float> webCalReqG{0.0f}; // > 0: calibrate with this weight
 
 std::atomic<uint32_t> measureMs{0}; // time of the latest measurement, lets the browser skip repeats
 unsigned long lastMeasureMs = 0;
+
+// Ring buffer of recent measurements, written by loop(), read by the web task.
+struct Sample {
+  uint32_t seq; // 1, 2, 3, ... since boot
+  uint32_t ms;
+  float out, v, a;
+  float g;     // NAN without thrust value
+  float testT; // NAN outside an automatic test
+  int16_t target;
+};
+Sample samples[SAMPLE_BUFFER_SIZE];
+uint32_t sampleSeq = 0; // sequence number of the newest sample, 0 = none yet
+portMUX_TYPE sampleMux = portMUX_INITIALIZER_UNLOCKED;
 unsigned long lastDisplayMs = 0;
 
 // ---------- WiFi status for the OLED ----------
@@ -327,7 +340,20 @@ void measure() {
   busVolts = v;
   amps = a;
   watts = v * a;
-  measureMs = millis();
+  const uint32_t ms = millis();
+  measureMs = ms;
+  Sample s{0,
+           ms,
+           outPct.load(),
+           v,
+           a,
+           thrustG.load(),
+           testRun ? testElapsedS.load() : NAN,
+           static_cast<int16_t>(targetPct.load())};
+  portENTER_CRITICAL(&sampleMux);
+  s.seq = ++sampleSeq;
+  samples[s.seq % SAMPLE_BUFFER_SIZE] = s;
+  portEXIT_CRITICAL(&sampleMux);
   // Peak of the magnitude, so a swapped IN+/IN- still shows up.
   if (fabsf(a) > peakAmps)
     peakAmps = fabsf(a);
@@ -454,23 +480,60 @@ void handleData() {
   if (!isnan(g))
     snprintf(thrust, sizeof(thrust), "%.1f", static_cast<double>(g));
   static const char *const testEndNames[] = {"", "done", "aborted"};
-  char json[640];
-  snprintf(json, sizeof(json),
-           "{\"t\":%lu,\"mt\":%lu,\"out\":%.1f,\"target\":%d,\"v\":%.3f,\"a\":%.2f,\"w\":%.1f,"
-           "\"peak\":%.2f,\"ina\":%s,\"stop\":\"%s\",\"src\":\"%s\",\"boot\":\"%s\","
-           "\"g\":%s,\"lc\":\"%s\",\"lcCal\":%s,\"lcRaw\":%ld,\"lcNote\":\"%s\","
-           "\"lcScale\":%.3f,\"lcOffset\":%ld,"
-           "\"test\":%s,\"testT\":%.2f,\"testDur\":%.1f,\"testEnd\":\"%s\"}",
-           millis(), static_cast<unsigned long>(measureMs.load()),
-           static_cast<double>(outPct.load()), targetPct.load(),
-           static_cast<double>(busVolts.load()), static_cast<double>(amps.load()),
-           static_cast<double>(watts.load()), static_cast<double>(peakAmps.load()),
-           inaOk ? "true" : "false", reasonName(static_cast<StopReason>(stopReason.load())),
-           webControl ? "web" : "knob", resetReasonName(), thrust, lcNames[lcState.load() & 3],
-           lcScale.load() != 0.0f ? "true" : "false", static_cast<long>(lcRaw.load()),
-           lcNote.load(), static_cast<double>(lcScale.load()), static_cast<long>(lcOffset),
-           testRun ? "true" : "false", static_cast<double>(testElapsedS.load()),
-           static_cast<double>(testDurationS.load()), testEndNames[testEnd.load() % 3]);
+
+  // Buffered samples newer than ?since=, oldest first. since > newest means the ESP rebooted.
+  static Sample batch[SAMPLES_PER_RESPONSE];
+  uint32_t since = server.hasArg("since") ? strtoul(server.arg("since").c_str(), nullptr, 10) : 0;
+  size_t count = 0;
+  uint32_t newest = 0, lost = 0;
+  portENTER_CRITICAL(&sampleMux);
+  newest = sampleSeq;
+  if (since > newest)
+    since = 0;
+  uint32_t first = since + 1;
+  if (newest >= SAMPLE_BUFFER_SIZE && first < newest - SAMPLE_BUFFER_SIZE + 1) {
+    const uint32_t oldest = newest - SAMPLE_BUFFER_SIZE + 1;
+    lost = since > 0 ? oldest - first : 0; // already overwritten
+    first = oldest;
+  }
+  for (uint32_t q = first; q <= newest && count < SAMPLES_PER_RESPONSE; q++)
+    batch[count++] = samples[q % SAMPLE_BUFFER_SIZE];
+  portEXIT_CRITICAL(&sampleMux);
+
+  static char json[4096]; // only used by the web task
+  int len = snprintf(
+      json, sizeof(json),
+      "{\"t\":%lu,\"mt\":%lu,\"out\":%.1f,\"target\":%d,\"v\":%.3f,\"a\":%.2f,\"w\":%.1f,"
+      "\"peak\":%.2f,\"ina\":%s,\"stop\":\"%s\",\"src\":\"%s\",\"boot\":\"%s\","
+      "\"g\":%s,\"lc\":\"%s\",\"lcCal\":%s,\"lcRaw\":%ld,\"lcNote\":\"%s\","
+      "\"lcScale\":%.3f,\"lcOffset\":%ld,"
+      "\"test\":%s,\"testT\":%.2f,\"testDur\":%.1f,\"testEnd\":\"%s\","
+      "\"seq\":%lu,\"lost\":%lu,\"s\":[",
+      millis(), static_cast<unsigned long>(measureMs.load()), static_cast<double>(outPct.load()),
+      targetPct.load(), static_cast<double>(busVolts.load()), static_cast<double>(amps.load()),
+      static_cast<double>(watts.load()), static_cast<double>(peakAmps.load()),
+      inaOk ? "true" : "false", reasonName(static_cast<StopReason>(stopReason.load())),
+      webControl ? "web" : "knob", resetReasonName(), thrust, lcNames[lcState.load() & 3],
+      lcScale.load() != 0.0f ? "true" : "false", static_cast<long>(lcRaw.load()), lcNote.load(),
+      static_cast<double>(lcScale.load()), static_cast<long>(lcOffset), testRun ? "true" : "false",
+      static_cast<double>(testElapsedS.load()), static_cast<double>(testDurationS.load()),
+      testEndNames[testEnd.load() % 3], static_cast<unsigned long>(newest),
+      static_cast<unsigned long>(lost));
+  // Each sample: [seq, ms, out, target, v, a, g, testT], null for missing values
+  for (size_t i = 0; i < count && len > 0 && len < static_cast<int>(sizeof(json)) - 100; i++) {
+    const Sample &s = batch[i];
+    char g[16] = "null", tt[16] = "null";
+    if (!isnan(s.g))
+      snprintf(g, sizeof(g), "%.1f", static_cast<double>(s.g));
+    if (!isnan(s.testT))
+      snprintf(tt, sizeof(tt), "%.2f", static_cast<double>(s.testT));
+    len += snprintf(json + len, sizeof(json) - len, "%s[%lu,%lu,%.1f,%d,%.3f,%.2f,%s,%s]",
+                    i ? "," : "", static_cast<unsigned long>(s.seq),
+                    static_cast<unsigned long>(s.ms), static_cast<double>(s.out), s.target,
+                    static_cast<double>(s.v), static_cast<double>(s.a), g, tt);
+  }
+  if (len > 0 && len < static_cast<int>(sizeof(json)) - 3)
+    snprintf(json + len, sizeof(json) - len, "]}");
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
 }

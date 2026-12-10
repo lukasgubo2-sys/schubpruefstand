@@ -59,4 +59,7 @@ constexpr unsigned long IP_MESSAGE_MS = 4000;        // show the IP on the OLED 
 
 // Timing of measurement + serial log, and of the display.
 constexpr unsigned long MEASURE_INTERVAL_MS = 100;
+// Recent measurements kept for the browser, so a late poll still gets every sample.
+constexpr size_t SAMPLE_BUFFER_SIZE = 64;   // 6.4 s at 10 measurements/s
+constexpr size_t SAMPLES_PER_RESPONSE = 40; // the browser catches up over several polls
 constexpr unsigned long DISPLAY_INTERVAL_MS = 200;
