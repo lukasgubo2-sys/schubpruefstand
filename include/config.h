@@ -61,6 +61,11 @@ constexpr unsigned long UI_BLOCK_AFTER_STOP_MS = 300; // ignore the menu this lo
 constexpr float RAMP_UP_PCT_PER_S = 20.0f;
 // Measured battery current above this triggers an emergency stop (ESC is rated 50 A).
 constexpr float OVERCURRENT_A = 40.0f;
+// Empty battery: stop when the voltage stays below this for UNDERVOLT_MS while the motor runs.
+// Average per cell, a single weak cell is not detected. Set for a 4S LiPo.
+constexpr int BATTERY_CELLS = 4;
+constexpr float UNDERVOLT_V = BATTERY_CELLS * 3.3f; // 13.2 V
+constexpr unsigned long UNDERVOLT_MS = 2000;        // ignores short dips when accelerating
 // When the browser controls the throttle and stops polling for this long: stop.
 constexpr unsigned long WEB_TIMEOUT_MS = 1500;
 

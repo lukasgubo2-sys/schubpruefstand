@@ -4,8 +4,8 @@
 // Serial output is CSV for later analysis (thrust per watt etc.).
 //
 // Safety: throttle ramps up at a limited rate, the red STOP button, the encoder
-// button, the browser STOP, an overcurrent limit and a load cell overload limit
-// stop the motor at once, and browser control stops when the page stops polling.
+// button, the browser STOP, an overcurrent limit, an empty battery and a load cell
+// overload limit stop the motor at once, and browser control stops when the page stops polling.
 //
 // Menu: with the motor at standstill the encoder turns / selects menu items and
 // the red button goes back. While the motor runs, both buttons mean STOP.
@@ -49,7 +49,7 @@ volatile uint8_t encState = 0;
 int32_t lastDetent = 0;
 
 // ---------- Throttle state (owned by loop(), read by the web task) ----------
-enum class StopReason : uint8_t { None, Button, Web, Overcurrent, WebLost, Overload };
+enum class StopReason : uint8_t { None, Button, Web, Overcurrent, WebLost, Overload, Undervoltage };
 
 std::atomic<int> targetPct{0};      // setpoint from encoder or browser
 std::atomic<float> outPct{0.0f};    // ramped value sent to the ESC
@@ -171,6 +171,8 @@ const char *reasonName(StopReason r) {
     return "WebLost";
   case StopReason::Overload:
     return "Overload";
+  case StopReason::Undervoltage:
+    return "Undervoltage";
   default:
     return "";
   }
@@ -185,6 +187,8 @@ const char *reasonShort(StopReason r) {
     return "WLAN";
   case StopReason::Overload:
     return "LAST";
+  case StopReason::Undervoltage:
+    return "AKKU";
   default:
     return "STOP";
   }
@@ -216,6 +220,10 @@ const char *resetReasonName() {
   }
 }
 
+bool motorIdle() {
+  return targetPct.load() == 0 && outPct.load() == 0.0f;
+}
+
 // ---------- ESC ----------
 void writeUs(int us) {
   // 50 Hz = 20000 us period, 16 bit resolution
@@ -230,7 +238,7 @@ void writeEsc(float pct) {
 const char *endTextOf(const char *why) {
   static const char *const texts[][2] = {{"Button", "STOP"},       {"Web", "STOP Web"},
                                          {"Overcurrent", "Überstrom"}, {"WebLost", "WLAN weg"},
-                                         {"Overload", "Überlast"}, {"no battery", "Akku fehlt"},
+                                         {"Overload", "Überlast"}, {"no battery", "Akku fehlt"}, {"Undervoltage", "Akku leer"},
                                          {"encoder", "Drehregler"}, {"manual throttle", "Gas im Web"}};
   for (const auto &t : texts) {
     if (strcmp(t[0], why) == 0)
@@ -453,6 +461,13 @@ void measure() {
   if (a > OVERCURRENT_A)
     emergencyStop(StopReason::Overcurrent);
 
+  // Empty battery while the motor runs
+  static uint32_t undervoltSinceMs = 0;
+  if (motorIdle() || v >= UNDERVOLT_V)
+    undervoltSinceMs = ms;
+  else if (ms - undervoltSinceMs >= UNDERVOLT_MS)
+    emergencyStop(StopReason::Undervoltage);
+
   // Battery unplugged during an automatic test: end it instead of waiting for the battery.
   static uint8_t lowVoltCount = 0;
   lowVoltCount = (testRun && v < TEST_MIN_VOLTS) ? lowVoltCount + 1 : 0;
@@ -476,10 +491,6 @@ void measure() {
 // ---------- Load cell ----------
 std::atomic<const char *> lcNote{
     ""}; // result of the last tare / calibration, shown on the web page
-
-bool motorIdle() {
-  return targetPct.load() == 0 && outPct.load() == 0.0f;
-}
 
 void startLcAverage(LcState mode) {
   lcSum = 0;
@@ -654,6 +665,8 @@ void startMenuTest(unsigned long now) {
     showNotice("INA226 fehlt");
   } else if (busVolts.load() < TEST_MIN_VOLTS) {
     showNotice("Kein Akku erkannt");
+  } else if (busVolts.load() < UNDERVOLT_V) {
+    showNotice("Akku leer, laden!");
   } else {
     buildProfile(uiProfile, uiMaxPct);
     beginTest(now, PROFILE_NAMES[uiProfile], true);
@@ -1021,6 +1034,10 @@ void handleTestStart() {
     reject(409, "Kein Akku erkannt: Akku anstecken, dann neu starten");
     return;
   }
+  if (busVolts.load() < UNDERVOLT_V) {
+    reject(409, "Akku leer: erst laden");
+    return;
+  }
   const String arg = server.arg("p");
   const char *s = arg.c_str();
   size_t n = 0;
@@ -1102,6 +1119,7 @@ void setupWeb() {
   webPage = WEB_PAGE;
   webPage.replace("__RAMP__", String(RAMP_UP_PCT_PER_S, 0));
   webPage.replace("__OC__", String(OVERCURRENT_A, 0));
+  webPage.replace("__UV__", String(UNDERVOLT_V, 1));
   webPage.replace("__TO__", String(WEB_TIMEOUT_MS / 1000.0f, 1));
   webPage.replace("__CAP__", String(LOADCELL_CAPACITY_G, 0));
   webPage.replace("__BUILD__", BUILD_ID);

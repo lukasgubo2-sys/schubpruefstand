@@ -67,6 +67,9 @@ Nach dem Einschalten steht das Menü auf dem Display: `Manuell`, `Auto-Test`, `T
 Werte in `include/config.h`.
 
 - Rampe: Das Gas steigt höchstens 20 %/s, egal wie schnell gedreht wird. Runter geht es sofort.
+- Unterspannung: Liegt der Akku bei laufendem Motor 2 s lang unter 13,2 V (4S, im Schnitt 3,3 V pro Zelle), stoppt der
+  Motor, Display `AKKU`. Unter 13,2 V startet auch kein automatischer Test. Eine einzelne schwache Zelle erkennt das nicht,
+  dafür einen LiPo-Checker am Balancer-Stecker nutzen. Für andere Zellenzahlen `BATTERY_CELLS` anpassen.
 - Überstrom: Über 40 A stoppt der Motor, Display `IMAX`.
 - Browser-Steuerung: Fragt die Seite 1,5 s lang nicht mehr nach (Tab zu, WLAN weg), stoppt der Motor, Display `WLAN`.
 

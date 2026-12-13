@@ -86,7 +86,7 @@ static const char WEB_PAGE[] = R"HTML(<!DOCTYPE html>
           <strong id="thrVal" style="min-width:48px;text-align:right">0 %</strong>
         </div>
         <div id="status"></div>
-        <div class="hint">Gas steigt höchstens __RAMP__ %/s. Über __OC__ A stoppt der Motor automatisch.
+        <div class="hint">Gas steigt höchstens __RAMP__ %/s. Über __OC__ A oder 2 s lang unter __UV__ V stoppt der Motor automatisch.
           Bricht die Verbindung bei Browser-Steuerung ab, stoppt er nach __TO__ s. Leertaste oder Esc = STOP.
           Nach dem Not-Aus am Taster lässt sich der Motor nur am Drehgeber wieder starten.</div>
       </div>
@@ -487,7 +487,7 @@ function cmpUi() {
 
 // ---------- Polling ----------
 const STOP_TEXT = { Button:'STOP (Taster)', Web:'STOP (Browser)', Overcurrent:'STOP: Überstrom!', WebLost:'STOP: Browser-Verbindung verloren',
-                    Overload:'STOP: Wägezelle überlastet!' };
+                    Overload:'STOP: Wägezelle überlastet!', Undervoltage:'STOP: Akku leer!' };
 const LC_TEXT = { missing:'HX711 nicht gefunden – Verdrahtung prüfen', tare:'Tara läuft …', cal:'Kalibriere …' };
 let lastData = null, lastSeq = 0; // lastSeq: newest ESP sample received
 async function poll() {
@@ -519,7 +519,7 @@ async function poll() {
     $('tare').disabled = $('cal').disabled = !idle || d.lc !== 'ok';
     const st = $('status');
     st.textContent = !d.stop ? '' : (STOP_TEXT[d.stop] || 'STOP') +
-      (d.stop === 'Button' ? ' – Freigabe vor Ort: Drehregler drücken' : ' – zum Weiterfahren Gas erhöhen');
+      (d.stop === 'Button' ? ' – Freigabe vor Ort: Drehregler drücken' : d.stop === 'Undervoltage' ? ' – Akku laden' : ' – zum Weiterfahren Gas erhöhen');
     st.className = d.stop ? 'stop' : '';
     if (lastT !== null && d.t < lastT) bootNote = 'ESP neu gestartet (' + d.boot + ') um ' + new Date().toLocaleTimeString();
     lastT = d.t;
