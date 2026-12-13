@@ -3,9 +3,12 @@
 // thrust via a 5 kg load cell and HX711.
 // Serial output is CSV for later analysis (thrust per watt etc.).
 //
-// Safety: throttle ramps up at a limited rate, the encoder button / browser
-// STOP, an overcurrent limit and a load cell overload limit stop the motor at
-// once, and browser control stops when the page stops polling.
+// Safety: throttle ramps up at a limited rate, the red STOP button, the encoder
+// button, the browser STOP, an overcurrent limit and a load cell overload limit
+// stop the motor at once, and browser control stops when the page stops polling.
+//
+// Menu: with the motor at standstill the encoder turns / selects menu items and
+// the red button goes back. While the motor runs, both buttons mean STOP.
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
@@ -18,6 +21,7 @@
 #include <Wire.h>
 
 #include <atomic>
+#include <iterator>
 
 #include "config.h"
 #include "web_page.h"
@@ -54,7 +58,7 @@ std::atomic<bool> webControl{false};
 unsigned long lastRampMs = 0;
 
 // ---------- Browser -> loop() mailbox (written by the web task) ----------
-volatile bool stopRequest = false; // encoder button ISR
+volatile bool stopRequest = false; // button ISR (encoder button and red STOP button)
 std::atomic<int> webThrottleReq{-1};
 std::atomic<bool> webStopReq{false};
 std::atomic<bool> webPeakResetReq{false};
@@ -76,6 +80,28 @@ std::atomic<float> testElapsedS{0.0f};
 std::atomic<float> testDurationS{0.0f};
 std::atomic<uint8_t> testEnd{0}; // TestEnd of the last test
 unsigned long testStartMs = 0;
+bool testLocal = false; // started from the menu: runs without a browser
+
+// Summary of the current / last test for the OLED (owned by loop())
+struct TestStats {
+  const char *name;
+  const char *endText;
+  float maxG, effAtMaxG; // highest 0.5 s average of the thrust, and g/W at that moment
+  float maxA, maxW, minV, mAh;
+  float g[STATS_AVG_SAMPLES], w[STATS_AVG_SAMPLES];
+  uint32_t n;      // samples so far
+  uint32_t gValid; // consecutive samples with a thrust value
+  uint32_t lastMs;
+};
+TestStats stats{};
+
+// ---------- Menu on the OLED (owned by loop()) ----------
+enum class Ui : uint8_t { Menu, Manual, TestList, MaxPct, Confirm, Result, Tare, Notice };
+Ui ui = Ui::Menu;
+int uiIndex = 0;                    // selected item / result page
+int uiProfile = 0;                  // selected test profile
+int uiMaxPct = MENU_MAX_PCT_DEFAULT; // throttle limit for tests started from the menu
+const char *uiNotice = "";
 
 // ---------- Measurement (written by loop(), read by the web task) ----------
 bool inaOk = false;
@@ -200,12 +226,29 @@ void writeEsc(float pct) {
   writeUs(ESC_MIN_US + static_cast<int>(lroundf(pct * (ESC_MAX_US - ESC_MIN_US) / 100.0f)));
 }
 
+// Short German text for the result screen.
+const char *endTextOf(const char *why) {
+  static const char *const texts[][2] = {{"Button", "STOP"},       {"Web", "STOP Web"},
+                                         {"Overcurrent", "Überstrom"}, {"WebLost", "WLAN weg"},
+                                         {"Overload", "Überlast"}, {"no battery", "Akku fehlt"},
+                                         {"encoder", "Drehregler"}, {"manual throttle", "Gas im Web"}};
+  for (const auto &t : texts) {
+    if (strcmp(t[0], why) == 0)
+      return t[1];
+  }
+  return "Abbruch";
+}
+
 // Ends a running automatic test; the throttle is left to the caller.
 void endTest(bool completed, const char *why) {
   if (!testRun)
     return;
   testRun = false;
   testEnd = static_cast<uint8_t>(completed ? TestEnd::Done : TestEnd::Aborted);
+  stats.endText = completed ? "fertig" : endTextOf(why);
+  ui = Ui::Result;
+  uiIndex = 0;
+  lastDisplayMs = 0; // redraw now
   Serial.printf("# TEST %s%s\n", completed ? "done" : "aborted: ", completed ? "" : why);
 }
 
@@ -223,6 +266,9 @@ float testTargetAt(float t) {
 
 // Throttle to 0 at once and remember why. Raising the throttle again clears it.
 void emergencyStop(StopReason reason) {
+  // Show the reason instead of the menu (a test shows it on its result screen).
+  if (!testRun && (targetPct > 0 || outPct > 0.0f))
+    ui = Ui::Manual;
   targetPct = 0;
   outPct = 0.0f;
   writeEsc(0.0f);
@@ -254,6 +300,11 @@ void updateRamp(unsigned long now) {
   writeEsc(outPct);
 }
 
+// Time at 0 % before a test starts the motor.
+float testLeadS() {
+  return testCount > 1 && testPts[1].pct == 0.0f ? testPts[1].t : 0.0f;
+}
+
 // ---------- Display ----------
 void drawMessage(const char *msg) {
   u8g2.clearBuffer();
@@ -270,12 +321,20 @@ void drawMain() {
   const auto reason = static_cast<StopReason>(stopReason.load());
   if (reason != StopReason::None)
     snprintf(buf, sizeof(buf), "%s", reasonShort(reason));
-  else if (testRun && outPct < 0.5f)
-    snprintf(buf, sizeof(buf), "AUTO"); // automatic test about to start the motor
+  else if (testRun && testElapsedS < testLeadS())
+    snprintf(buf, sizeof(buf), "in %d", static_cast<int>(ceilf(testLeadS() - testElapsedS))); // countdown
   else
     snprintf(buf, sizeof(buf), "%ld%%", lroundf(outPct));
   u8g2.setFont(u8g2_font_logisoso22_tr);
   u8g2.drawStr(0, 31, buf);
+
+  // Above it: remaining time of a running test
+  if (testRun) {
+    snprintf(buf, sizeof(buf), "Rest %ds",
+             static_cast<int>(ceilf(max(0.0f, testDurationS - testElapsedS))));
+    u8g2.setFont(u8g2_font_5x7_tr);
+    u8g2.drawStr(0, 7, buf);
+  }
 
   // Right: current, voltage, thrust (power while the load cell is not ready)
   u8g2.setFont(u8g2_font_6x10_tr);
@@ -334,6 +393,36 @@ bool setupIna() {
   return true;
 }
 
+void updateStats(uint32_t ms, float v, float a) {
+  const float g = thrustG.load();
+  const float w = v * a;
+  stats.maxA = max(stats.maxA, a);
+  stats.maxW = max(stats.maxW, w);
+  if (stats.n == 0 || v < stats.minV)
+    stats.minV = v;
+  if (stats.n > 0)
+    stats.mAh += a * static_cast<float>(ms - stats.lastMs) / 3600.0f;
+  stats.lastMs = ms;
+
+  const size_t i = stats.n++ % STATS_AVG_SAMPLES;
+  stats.g[i] = g;
+  stats.w[i] = w;
+  stats.gValid = isnan(g) ? 0 : stats.gValid + 1;
+  // Not before the motor runs: the tare during the countdown would shift the zero point.
+  if (stats.gValid < STATS_AVG_SAMPLES || outPct <= 0.0f)
+    return;
+  float gSum = 0.0f, wSum = 0.0f;
+  for (size_t k = 0; k < STATS_AVG_SAMPLES; ++k) {
+    gSum += stats.g[k];
+    wSum += stats.w[k];
+  }
+  const float gAvg = gSum / STATS_AVG_SAMPLES;
+  if (isnan(stats.maxG) || gAvg > stats.maxG) {
+    stats.maxG = gAvg;
+    stats.effAtMaxG = wSum > 0.0f ? gSum / wSum : NAN;
+  }
+}
+
 void measure() {
   const float v = ina.getBusVoltage();
   const float a = ina.getCurrent();
@@ -357,6 +446,9 @@ void measure() {
   // Peak of the magnitude, so a swapped IN+/IN- still shows up.
   if (fabsf(a) > peakAmps)
     peakAmps = fabsf(a);
+
+  if (testRun)
+    updateStats(ms, v, a);
 
   if (a > OVERCURRENT_A)
     emergencyStop(StopReason::Overcurrent);
@@ -478,6 +570,320 @@ void serviceLoadCell(unsigned long now) {
   if (!isnan(g) && g > LOADCELL_STOP_G && !motorIdle())
     emergencyStop(StopReason::Overload);
 }
+
+// ---------- Automatic tests ----------
+// Starts the profile in testPts / testCount. Caller has checked that the motor may start.
+void beginTest(unsigned long now, const char *name, bool local) {
+  testStartMs = now;
+  testElapsedS = 0.0f;
+  testDurationS = testPts[testCount - 1].t;
+  testEnd = static_cast<uint8_t>(TestEnd::None);
+  stopReason = static_cast<uint8_t>(StopReason::None);
+  testLocal = local;
+  webControl = !local;
+  stats = TestStats{};
+  stats.name = name;
+  stats.maxG = stats.effAtMaxG = NAN;
+  testRun = true;
+  lastDisplayMs = 0; // redraw now
+  // Zero the load cell right before the run (profiles start with a few seconds at 0 %).
+  if (static_cast<LcState>(lcState.load()) == LcState::Run)
+    startLcAverage(LcState::Tare);
+  Serial.printf("# TEST start, %s, %u points, %.0f s\n", name, static_cast<unsigned>(testCount),
+                static_cast<double>(testDurationS.load()));
+}
+
+// Built-in profiles, same shapes as in include/web_page.h. Time in s after the countdown,
+// throttle as a fraction of the chosen maximum.
+const TestPoint PROFILE_FLIGHT[] = {
+    {2, .2f},   {7, .2f},   {10, 1.0f}, {17, 1.0f}, {18, .8f},  {32, .8f}, {34, .55f},
+    {57, .55f}, {59, .85f}, {64, .85f}, {66, .55f}, {82, .55f}, {85, .25f}, {95, .25f},
+    {97, .35f}, {101, .35f}, {103, .12f}, {105, 0},  {107, 0}};
+const TestPoint PROFILE_ENDURANCE[] = {{5, .75f}, {95, .75f}, {97, 0}, {99, 0}};
+const TestPoint PROFILE_SHORT[] = {{5, 1.0f}, {10, 1.0f}, {11, 0}, {13, 0}};
+const char *const PROFILE_NAMES[] = {"Stufentest", "Flugprofil", "Dauerlauf", "Kurztest"};
+constexpr int PROFILE_COUNT = 4;
+
+void buildProfile(int profile, int maxPct) {
+  const float m = static_cast<float>(maxPct);
+  testCount = 0;
+  testPts[testCount++] = {0.0f, 0.0f};
+  testPts[testCount++] = {MENU_TEST_LEAD_S, 0.0f};
+  if (profile == 0) { // 10 steps: 1 s ramp, 4 s hold
+    float t = MENU_TEST_LEAD_S;
+    for (int k = 1; k <= 10; ++k) {
+      const float pct = m * static_cast<float>(k) / 10.0f;
+      testPts[testCount++] = {t + 1.0f, pct};
+      testPts[testCount++] = {t + 5.0f, pct};
+      t += 5.0f;
+    }
+    testPts[testCount++] = {t + 2.0f, 0.0f};
+    testPts[testCount++] = {t + 4.0f, 0.0f};
+    return;
+  }
+  const TestPoint *pts = PROFILE_SHORT;
+  size_t n = std::size(PROFILE_SHORT);
+  if (profile == 1) {
+    pts = PROFILE_FLIGHT;
+    n = std::size(PROFILE_FLIGHT);
+  } else if (profile == 2) {
+    pts = PROFILE_ENDURANCE;
+    n = std::size(PROFILE_ENDURANCE);
+  }
+  for (size_t i = 0; i < n; ++i)
+    testPts[testCount++] = {MENU_TEST_LEAD_S + pts[i].t, pts[i].pct * m};
+}
+
+// ---------- Menu ----------
+const char *const MENU_ITEMS[] = {"Manuell", "Auto-Test", "Tara"};
+constexpr int MENU_COUNT = 3;
+
+void showUi(Ui next, int index = 0) {
+  ui = next;
+  uiIndex = index;
+  lastDisplayMs = 0; // redraw now
+}
+
+void showNotice(const char *text) {
+  uiNotice = text;
+  showUi(Ui::Notice);
+}
+
+void startMenuTest(unsigned long now) {
+  if (!inaOk) {
+    showNotice("INA226 fehlt");
+  } else if (busVolts.load() < TEST_MIN_VOLTS) {
+    showNotice("Kein Akku erkannt");
+  } else {
+    buildProfile(uiProfile, uiMaxPct);
+    beginTest(now, PROFILE_NAMES[uiProfile], true);
+  }
+}
+
+// Encoder turned, motor at standstill.
+void uiTurn(int32_t delta) {
+  switch (ui) {
+  case Ui::Menu:
+    uiIndex = constrain(uiIndex + delta, 0, MENU_COUNT - 1);
+    break;
+  case Ui::Manual:
+    setTarget(delta * STEP_PERCENT, false);
+    break;
+  case Ui::TestList: // last item: back
+    uiIndex = constrain(uiIndex + delta, 0, PROFILE_COUNT);
+    break;
+  case Ui::MaxPct:
+    uiMaxPct = constrain(uiMaxPct + delta * MENU_MAX_PCT_STEP, MENU_MAX_PCT_STEP, 100);
+    break;
+  case Ui::Confirm: // 0 = no, 1 = start
+  case Ui::Result:  // two pages
+    uiIndex = constrain(uiIndex + delta, 0, 1);
+    break;
+  default:
+    break;
+  }
+  lastDisplayMs = 0; // redraw now
+}
+
+// Encoder button released, motor at standstill.
+void uiSelect(unsigned long now) {
+  // Pressing the encoder also releases the lock for the browser after a STOP.
+  const bool wasStopped = stopReason.exchange(0) != 0;
+  switch (ui) {
+  case Ui::Menu:
+    if (uiIndex == 0) {
+      showUi(Ui::Manual);
+    } else if (uiIndex == 1) {
+      showUi(Ui::TestList);
+    } else {
+      webTareReq = true; // same path as the web page
+      showUi(Ui::Tare);
+    }
+    break;
+  case Ui::Manual:
+    if (!wasStopped) // the first press after a stop only acknowledges it
+      showUi(Ui::Menu, 0);
+    break;
+  case Ui::TestList:
+    if (uiIndex == PROFILE_COUNT) {
+      showUi(Ui::Menu, 1);
+    } else {
+      uiProfile = uiIndex;
+      showUi(Ui::MaxPct);
+    }
+    break;
+  case Ui::MaxPct:
+    showUi(Ui::Confirm); // "no" is preselected
+    break;
+  case Ui::Confirm:
+    if (uiIndex == 1)
+      startMenuTest(now);
+    else
+      showUi(Ui::TestList, uiProfile);
+    break;
+  case Ui::Tare:
+    showUi(Ui::Menu, 2);
+    break;
+  case Ui::Result:
+  case Ui::Notice:
+    showUi(Ui::Menu, 1);
+    break;
+  }
+  lastDisplayMs = 0; // redraw now
+}
+
+// Red button released, motor at standstill.
+void uiBack() {
+  switch (ui) {
+  case Ui::MaxPct:
+    showUi(Ui::TestList, uiProfile);
+    break;
+  case Ui::Confirm:
+    showUi(Ui::MaxPct);
+    break;
+  case Ui::Manual:
+  case Ui::Menu:
+    showUi(Ui::Menu, 0);
+    break;
+  case Ui::Tare:
+    showUi(Ui::Menu, 2);
+    break;
+  default:
+    showUi(Ui::Menu, 1);
+    break;
+  }
+}
+
+// One of three text rows, optionally highlighted.
+void drawRow(int row, const char *text, bool selected = false, int width = 128) {
+  const int y = row * 11;
+  if (selected) {
+    u8g2.drawBox(0, y, width, 10);
+    u8g2.setDrawColor(0);
+  }
+  u8g2.drawUTF8(2, y + 8, text);
+  u8g2.setDrawColor(1);
+}
+
+void drawResult() {
+  char buf[32];
+  char g[8] = "--", eff[8] = "--";
+  if (uiIndex == 0) {
+    if (!isnan(stats.maxG))
+      snprintf(g, sizeof(g), "%.0f", static_cast<double>(stats.maxG));
+    if (!isnan(stats.effAtMaxG))
+      snprintf(eff, sizeof(eff), "%.2f", static_cast<double>(stats.effAtMaxG));
+    snprintf(buf, sizeof(buf), "%s %s", stats.name, stats.endText);
+    drawRow(0, buf);
+    snprintf(buf, sizeof(buf), "%5s g   %5.1f A", g, static_cast<double>(stats.maxA));
+    drawRow(1, buf);
+    snprintf(buf, sizeof(buf), "%5.0f W   %5s g/W", static_cast<double>(stats.maxW), eff);
+    drawRow(2, buf);
+  } else {
+    snprintf(buf, sizeof(buf), "Min. %.2f V", static_cast<double>(stats.minV));
+    drawRow(0, buf);
+    snprintf(buf, sizeof(buf), "Verbrauch %.0f mAh", static_cast<double>(stats.mAh));
+    drawRow(1, buf);
+    drawRow(2, "Drücken: Menü");
+  }
+}
+
+void drawTare() {
+  char buf[32];
+  const auto state = static_cast<LcState>(lcState.load());
+  const float g = thrustG.load();
+  if (state == LcState::Missing)
+    snprintf(buf, sizeof(buf), "HX711 fehlt");
+  else if (state != LcState::Run)
+    snprintf(buf, sizeof(buf), "läuft ...");
+  else if (isnan(g))
+    snprintf(buf, sizeof(buf), "nicht kalibriert");
+  else
+    snprintf(buf, sizeof(buf), "Schub %.0f g", static_cast<double>(g));
+  drawRow(0, "Tara");
+  drawRow(1, buf);
+  drawRow(2, "Drücken: Menü");
+}
+
+void drawUi() {
+  // A running motor always shows the live values, whoever started it.
+  if (testRun || !motorIdle() || ui == Ui::Manual) {
+    drawMain();
+    return;
+  }
+  char buf[32];
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_6x10_tf);
+  switch (ui) {
+  case Ui::Menu:
+    for (int i = 0; i < MENU_COUNT; ++i)
+      drawRow(i, MENU_ITEMS[i], i == uiIndex, 64);
+    if (inaOk) {
+      snprintf(buf, sizeof(buf), "%5.1f V", static_cast<double>(busVolts.load()));
+      u8g2.drawStr(80, 8, buf);
+    }
+    if (static_cast<StopReason>(stopReason.load()) == StopReason::Button)
+      u8g2.drawStr(80, 19, "Web aus");
+    break;
+  case Ui::TestList: {
+    const int top = constrain(uiIndex - 1, 0, PROFILE_COUNT + 1 - 3);
+    for (int i = 0; i < 3; ++i) {
+      const int item = top + i;
+      drawRow(i, item == PROFILE_COUNT ? "Zurück" : PROFILE_NAMES[item], item == uiIndex);
+    }
+    break;
+  }
+  case Ui::MaxPct:
+    drawRow(0, PROFILE_NAMES[uiProfile]);
+    snprintf(buf, sizeof(buf), "Max. Gas: %d %%", uiMaxPct);
+    drawRow(1, buf, true);
+    drawRow(2, "Drücken: weiter");
+    break;
+  case Ui::Confirm:
+    drawRow(0, "Propeller frei?");
+    drawRow(1, "Nein", uiIndex == 0);
+    drawRow(2, "Ja, Test starten", uiIndex == 1);
+    break;
+  case Ui::Result:
+    drawResult();
+    break;
+  case Ui::Tare:
+    drawTare();
+    break;
+  case Ui::Notice:
+    drawRow(0, uiNotice);
+    drawRow(2, "Drücken: Menü");
+    break;
+  default:
+    break;
+  }
+  u8g2.sendBuffer();
+}
+
+// Debounced button, reports the release. Acting on the release keeps the press
+// that starts a test from stopping it again.
+struct Button {
+  uint8_t pin;
+  bool down = false;
+  bool raw = false;
+  unsigned long changeMs = 0;
+
+  bool released(unsigned long now) {
+    const bool r = digitalRead(pin) == LOW;
+    if (r != raw) {
+      raw = r;
+      changeMs = now;
+    }
+    if (raw == down || now - changeMs < BUTTON_DEBOUNCE_MS)
+      return false;
+    down = raw;
+    return !down;
+  }
+};
+Button encButton{PIN_ENC_SW};
+Button stopButton{PIN_STOP};
+bool uiBlocked = false; // after a STOP until both buttons are released for a moment
+unsigned long buttonsHeldMs = 0;
 
 // ---------- Web interface (runs in its own task) ----------
 String webPage;
@@ -608,7 +1014,7 @@ void handleTestStart() {
     return;
   }
   if (static_cast<StopReason>(stopReason.load()) == StopReason::Button) {
-    reject(409, "Nach dem Not-Aus am Taster erst am Drehgeber freigeben");
+    reject(409, "Nach dem Not-Aus am Taster erst am Drehregler freigeben (drücken)");
     return;
   }
   if (!inaOk || busVolts.load() < TEST_MIN_VOLTS) {
@@ -732,6 +1138,7 @@ void setup() {
   pinMode(PIN_ENC_A, INPUT_PULLUP);
   pinMode(PIN_ENC_B, INPUT_PULLUP);
   pinMode(PIN_ENC_SW, INPUT_PULLUP);
+  pinMode(PIN_STOP, INPUT_PULLUP);
 
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(I2C_CLOCK_HZ);
@@ -759,11 +1166,12 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), encISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_B), encISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_ENC_SW), stopISR, FALLING);
+  attachInterrupt(digitalPinToInterrupt(PIN_STOP), stopISR, FALLING);
 
   Serial.printf("# Reset reason: %s\n", resetReasonName());
   Serial.println("time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g");
   lastRampMs = millis();
-  drawMain();
+  drawUi();
 }
 
 void loop() {
@@ -778,7 +1186,7 @@ void loop() {
   lastDetent = detent;
 
   // Browser throttle request. Local control has priority: after a stop with
-  // the encoder button, only the encoder can start the motor again.
+  // a button, the encoder button has to be pressed before the browser may start again.
   const int req = webThrottleReq.exchange(-1);
   if (req >= 0 && !(req > 0 && static_cast<StopReason>(stopReason.load()) == StopReason::Button)) {
     endTest(false, "manual throttle"); // moving the slider takes over from a running test
@@ -789,11 +1197,37 @@ void loop() {
     peakAmps = 0.0f;
 
   // Stops are handled after any throttle request, so a stop always wins.
-  // While the button is held, rotation is ignored.
-  if (stopRequest || digitalRead(PIN_ENC_SW) == LOW) {
-    stopRequest = false;
+  // Running motor or test (also its countdown): both buttons mean STOP.
+  // At standstill the red button locks the browser out and goes back in the menu,
+  // the encoder button selects.
+  const bool stopHeld = digitalRead(PIN_STOP) == LOW;
+  const bool anyHeld = stopHeld || digitalRead(PIN_ENC_SW) == LOW;
+  const bool isr = stopRequest;
+  stopRequest = false;
+  if ((testRun || !motorIdle()) && (isr || anyHeld)) {
     emergencyStop(StopReason::Button);
+    uiBlocked = true;
+    buttonsHeldMs = now;
+  } else if (stopHeld) {
+    emergencyStop(StopReason::Button);
+  }
+  if (anyHeld) {
+    buttonsHeldMs = now;
+    delta = 0; // while a button is held, rotation is ignored
+  }
+  const bool encReleased = encButton.released(now);
+  const bool stopReleased = stopButton.released(now);
+  if (uiBlocked) { // the STOP press itself must not operate the menu
     delta = 0;
+    if (now - buttonsHeldMs >= UI_BLOCK_AFTER_STOP_MS)
+      uiBlocked = false;
+  } else if (!testRun && motorIdle()) {
+    if (encReleased || stopReleased)
+      messageUntilMs = now;
+    if (stopReleased)
+      uiBack();
+    else if (encReleased)
+      uiSelect(now);
   }
   if (webStopReq.exchange(false))
     emergencyStop(StopReason::Web);
@@ -806,23 +1240,15 @@ void loop() {
 
   // Start a requested test (checked again here: the state may have changed since the request)
   if (testStartReq.load()) {
-    memcpy(testPts, testReqPts, sizeof(TestPoint) * testReqCount);
-    testCount = testReqCount;
-    testStartReq = false;
-    if (motorIdle() && static_cast<StopReason>(stopReason.load()) != StopReason::Button) {
-      testStartMs = now;
-      testElapsedS = 0.0f;
-      testDurationS = testPts[testCount - 1].t;
-      testEnd = static_cast<uint8_t>(TestEnd::None);
-      stopReason = static_cast<uint8_t>(StopReason::None);
-      webControl = true;
-      testRun = true;
-      // Zero the load cell right before the run (profiles start with a few seconds at 0 %).
-      if (static_cast<LcState>(lcState.load()) == LcState::Run)
-        startLcAverage(LcState::Tare);
-      Serial.printf("# TEST start, %u points, %.0f s\n", static_cast<unsigned>(testCount),
-                    static_cast<double>(testDurationS.load()));
+    const bool startOk = !testRun && motorIdle() &&
+                         static_cast<StopReason>(stopReason.load()) != StopReason::Button;
+    if (startOk) { // never overwrite the profile of a running test
+      memcpy(testPts, testReqPts, sizeof(TestPoint) * testReqCount);
+      testCount = testReqCount;
     }
+    testStartReq = false;
+    if (startOk)
+      beginTest(now, "Web-Test", false);
   }
 
   // Run the test profile; stops above have already ended it if needed.
@@ -835,14 +1261,26 @@ void loop() {
       endTest(true, "");
     } else {
       targetPct = static_cast<int>(lroundf(testTargetAt(t)));
-      webControl = true;
+      webControl = !testLocal; // a test from the menu does not need the browser
     }
   }
 
-  // Local control has priority: turning the encoder ends a running test.
   if (delta != 0) {
-    endTest(false, "encoder");
-    setTarget(targetPct + delta * STEP_PERCENT, false);
+    if (testRun) {
+      // Turning the encoder aborts a test and stops the motor.
+      endTest(false, "encoder");
+      targetPct = 0;
+      webControl = false;
+      uiBlocked = true; // further detents of the same movement do nothing
+      buttonsHeldMs = now;
+    } else if (!motorIdle()) {
+      // Local control has priority over the browser.
+      ui = Ui::Manual;
+      setTarget(targetPct + delta * STEP_PERCENT, false);
+    } else {
+      messageUntilMs = now;
+      uiTurn(delta);
+    }
   }
 
   updateRamp(now);
@@ -854,7 +1292,8 @@ void loop() {
     measure();
   }
 
-  if (showIpReq.exchange(false)) {
+  // Not while the motor runs: the live values matter more.
+  if (!testRun && motorIdle() && showIpReq.exchange(false)) {
     drawMessage(ipText);
     messageUntilMs = now + IP_MESSAGE_MS;
   }
@@ -862,6 +1301,6 @@ void loop() {
   if (static_cast<int32_t>(now - messageUntilMs) >= 0 &&
       now - lastDisplayMs >= DISPLAY_INTERVAL_MS) {
     lastDisplayMs = now;
-    drawMain();
+    drawUi();
   }
 }

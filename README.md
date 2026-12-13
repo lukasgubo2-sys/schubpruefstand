@@ -23,6 +23,7 @@ Steckerbelegung zum Löten: [KLEMMENPLAN.md](KLEMMENPLAN.md)
 | GPIO1 / GPIO2 | Drehgeber A (CLK) / B (DT) |
 | GPIO3 | Drehgeber-Taster, gegen GND |
 | GPIO6 / GPIO7 | I²C SDA / SCL: OLED 0x3C, INA226 0x40 |
+| GPIO19 | roter STOP-Taster, gegen GND |
 | GPIO20 / GPIO14 | HX711 DT / SCK (Wägezelle 5 kg) |
 
 HX711: VCC an 3V3, GND an GND. Wägezelle an den HX711: Rot E+, Schwarz E−, Weiß A−, Grün A+.
@@ -40,9 +41,22 @@ IN+ an die Akku-Seite, IN− an die ESC-Seite des Shunts (Kelvin-Messschrauben),
 
 ## Bedienung
 
-- Drehen: Gas in 1-%-Schritten. Taster: Not-Aus, sofort 0 %, Display zeigt `STOP`.
-  Weiterfahren durch erneutes Hochdrehen.
-- Taster beim Einschalten gedrückt halten: ESC-Kalibrierung (Max, dann Min).
+| Bedienung | Motor steht | Motor oder Test läuft |
+| --- | --- | --- |
+| Drehen | im Menü blättern, unter „Manuell“ Gas geben | Gas in 1-%-Schritten; ein Test bricht ab, Motor aus |
+| Drehregler drücken | auswählen, nach einem STOP quittieren | STOP |
+| Roter Taster | zurück, sperrt die Browser-Steuerung | STOP |
+
+Nach dem Einschalten steht das Menü auf dem Display: `Manuell`, `Auto-Test`, `Tara`. Gas gibt der Drehregler nur unter
+`Manuell`. Dort führt bei 0 % ein Druck zurück ins Menü. Alles geht auch ohne den roten Taster.
+
+- `Auto-Test` läuft ohne Browser: Ablauf wählen, Höchstgas einstellen (Vorgabe 60 %), „Ja, Test starten“. Nach 5 s Countdown
+  mit Tara läuft der Motor an. Abläufe: Stufentest, Flugprofil und Dauerlauf wie auf der Webseite, dazu ein
+  Kurztest (5 s hochfahren, 5 s Höchstgas).
+- Ergebnis auf zwei Seiten (drehen): höchster Schub (Mittel über 0,5 s) mit g/W an dieser Stelle, höchster Strom, höchste
+  Leistung, niedrigste Spannung, Verbrauch in mAh. Die ganze Messkurve gibt es über USB oder als Aufzeichnung im Browser.
+- `Web aus` im Menü: Der Browser kann keinen Motor starten, bis der Drehregler gedrückt wird.
+- Drehregler beim Einschalten gedrückt halten: ESC-Kalibrierung (Max, dann Min).
 - Serieller Monitor (115200 Baud) gibt CSV aus:
   `time_ms,throttle_pct,voltage_V,current_A,power_W,peak_A,thrust_g`, Stopps als Zeile `# STOP <Grund>`,
   automatische Tests als `# TEST start …`, `# TEST done` bzw. `# TEST aborted: <Grund>`.
@@ -66,8 +80,8 @@ Werte in `include/config.h`.
 Die Seite zeigt Gas, Schub, Strom, Spannung und Leistung live und als Verlauf der letzten 60 s
 (untereinander mit gemeinsamer Zeitachse), dazu eine umschaltbare Kennlinie.
 Gas per Schieberegler, STOP per Knopf, Leertaste oder Esc.
-Drehgeber und Browser steuern gleichberechtigt, die letzte Eingabe zählt. Nach dem Not-Aus am Taster
-lässt sich der Motor nur am Drehgeber wieder starten.
+Drehgeber und Browser steuern gleichberechtigt, die letzte Eingabe zählt. Nach einem STOP am Prüfstand
+muss der Drehregler gedrückt werden, bevor der Browser wieder starten kann.
 
 Aufzeichnung: „Aufzeichnung starten“ leert die Diagramme und setzt die Stromspitze zurück, „beenden“ hält an,
 danach „CSV herunterladen“ (Semikolon, Dezimalkomma, für Excel). Die Daten liegen nur im Browser, bis sie

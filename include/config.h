@@ -10,6 +10,7 @@ constexpr uint8_t PIN_ESC = 0;    // ESC signal (white wire)
 constexpr uint8_t PIN_ENC_A = 1;  // rotary encoder A (CLK)
 constexpr uint8_t PIN_ENC_B = 2;  // rotary encoder B (DT)
 constexpr uint8_t PIN_ENC_SW = 3; // rotary encoder push button
+constexpr uint8_t PIN_STOP = 19;  // red STOP / back button to GND
 constexpr uint8_t PIN_SDA = 6;    // I2C bus: OLED (0x3C) + INA226 (0x40)
 constexpr uint8_t PIN_SCL = 7;
 
@@ -46,6 +47,14 @@ constexpr float TEST_MAX_DURATION_S = 600.0f; // longest accepted profile
 // Otherwise plugging the battery in mid-test would start the motor while hands are at the stand.
 constexpr float TEST_MIN_VOLTS = 9.0f;
 constexpr uint8_t TEST_LOW_VOLT_SAMPLES = 3; // consecutive measurements below TEST_MIN_VOLTS
+
+// ---------- Menu on the OLED ----------
+constexpr float MENU_TEST_LEAD_S = 5.0f;      // countdown before a test from the menu starts the motor
+constexpr int MENU_MAX_PCT_DEFAULT = 60;      // throttle limit of a test, preselected after power-up
+constexpr int MENU_MAX_PCT_STEP = 5;          // percent per detent when choosing the limit
+constexpr size_t STATS_AVG_SAMPLES = 5;       // 0.5 s average for the highest thrust
+constexpr unsigned long BUTTON_DEBOUNCE_MS = 30;
+constexpr unsigned long UI_BLOCK_AFTER_STOP_MS = 300; // ignore the menu this long after a STOP press
 
 // ---------- Safety ----------
 // Throttle may rise at most this fast; lowering is always immediate.

@@ -66,12 +66,22 @@ Wägezelle am HX711 (übliche Farben): Rot E+, Schwarz E−, Weiß A−, Grün A
 
 Die ESC-Masse verbindet ESP und INA226 mit Akku-Minus und muss angeschlossen sein.
 
+### X6: roter STOP-Taster (2 Pin)
+
+| Taster | ESP |
+| --- | --- |
+| Kontakt 1 | GPIO 19 |
+| Kontakt 2 | GND |
+
+Schließer (verbindet nur beim Drücken), Polung egal. Kein Widerstand und kein 3V3 nötig, der ESP zieht den
+Pin intern auf 3,3 V.
+
 ## ESP → Module
 
 | ESP-Pin | Geht an |
 | --- | --- |
 | 3V3 | X1 +, X2 VCC, X3 VCC, X4 VCC |
-| GND | X1, X2, X3, X4, X5 (jeweils GND) |
+| GND | X1, X2, X3, X4, X5, X6 (jeweils GND) |
 | GPIO 0 | X5 Signal |
 | GPIO 1 | X1 CLK |
 | GPIO 2 | X1 DT |
@@ -79,6 +89,7 @@ Die ESC-Masse verbindet ESP und INA226 mit Akku-Minus und muss angeschlossen sei
 | GPIO 6 | X2 SDA und X3 SDA |
 | GPIO 7 | X2 SCL und X3 SCL |
 | GPIO 14 | X4 SCK |
+| GPIO 19 | X6 STOP-Taster |
 | GPIO 20 | X4 DT |
 | 5V | frei |
 

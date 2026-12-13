@@ -519,7 +519,7 @@ async function poll() {
     $('tare').disabled = $('cal').disabled = !idle || d.lc !== 'ok';
     const st = $('status');
     st.textContent = !d.stop ? '' : (STOP_TEXT[d.stop] || 'STOP') +
-      (d.stop === 'Button' ? ' – Freigabe nur am Drehgeber vor Ort' : ' – zum Weiterfahren Gas erhöhen');
+      (d.stop === 'Button' ? ' – Freigabe vor Ort: Drehregler drücken' : ' – zum Weiterfahren Gas erhöhen');
     st.className = d.stop ? 'stop' : '';
     if (lastT !== null && d.t < lastT) bootNote = 'ESP neu gestartet (' + d.boot + ') um ' + new Date().toLocaleTimeString();
     lastT = d.t;
