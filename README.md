@@ -15,6 +15,8 @@ Getesteter Antrieb: SURPASS HOBBY C3536 1300 KV, Hobbywing Skywalker V2 50 A, 4S
 
 ## Hardware
 
+Steckerbelegung zum Löten: [KLEMMENPLAN.md](KLEMMENPLAN.md)
+
 | Pin | Funktion |
 | --- | --- |
 | GPIO0 | ESC-Signal (weißes Kabel), 50 Hz, 1000–2000 µs |
