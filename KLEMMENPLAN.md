@@ -1,6 +1,7 @@
 # Klemmenplan Schubprüfstand
 
-Board: ESP32-C6 SuperMini, Versorgung über USB. Alle Module laufen mit **3,3 V**.
+Board: ESP32-C6 SuperMini, Versorgung über das 5-V-BEC des ESC (Schalter S1 an) oder über USB (S1 aus).
+**Nie beides gleichzeitig.** Alle Module laufen mit **3,3 V**.
 Die Pins stehen im Code in [include/config.h](include/config.h).
 
 Die Pin-Reihenfolge ist je nach Modul verschieden: Maßgebend ist der Aufdruck auf dem Modul,
@@ -56,15 +57,27 @@ Nicht über die Platine:
 
 Wägezelle am HX711 (übliche Farben): Rot E+, Schwarz E−, Weiß A−, Grün A+.
 
-### X5: ESC (2 Pin)
+### X5: ESC (3 Pin)
 
 | ESC-Kabel | ESP |
 | --- | --- |
 | Signal (weiß) | GPIO 0 |
 | Masse (schwarz/braun) | GND |
-| Rot (5-V-Ausgang des ESC) | **nicht anschließen**, isolieren |
+| Rot (5-V-Ausgang des ESC) | über Schalter S1 an 5V (nie an 3V3) |
 
 Die ESC-Masse verbindet ESP und INA226 mit Akku-Minus und muss angeschlossen sein.
+
+### S1: Schalter in der 5-V-Leitung
+
+Ein-/Ausschalter (oder Steckbrücke) zwischen X5 Rot und dem 5V-Pin des ESP.
+
+| S1 | Versorgung | Wofür |
+| --- | --- | --- |
+| an | Akku über das BEC, USB **abgesteckt** | normaler Betrieb |
+| aus | USB | Programmieren, serieller Monitor, ESC-Kalibrierung |
+
+S1 trennt, weil nicht gesichert ist, dass der 5V-Pin auf dem SuperMini vom USB-Anschluss entkoppelt ist.
+Sonst könnte das BEC in den PC zurückspeisen.
 
 ### X6: roter STOP-Taster (2 Pin)
 
@@ -91,7 +104,7 @@ Pin intern auf 3,3 V.
 | GPIO 14 | X4 SCK |
 | GPIO 19 | X6 STOP-Taster |
 | GPIO 20 | X4 DT |
-| 5V | frei |
+| 5V | X5 Rot über Schalter S1 |
 
 ## Leistungsteil (dicke Kabel, nicht über die Platine)
 
@@ -102,6 +115,7 @@ Akku− ────────────────────────
 
 ## Prüfen vor dem ersten Einschalten
 
-1. Ohne Module, USB und Akku: Zwischen 3V3 und GND darf es nicht dauerhaft piepen.
-2. Nur USB anstecken: An X1 bis X4 müssen zwischen Plus und GND 3,3 V anliegen.
-3. USB abziehen, erst dann die Module aufstecken.
+1. Ohne Module, USB und Akku: Weder zwischen 3V3 und GND noch zwischen 5V und GND darf es dauerhaft piepen.
+2. S1 aus, nur USB anstecken: An X1 bis X4 müssen zwischen Plus und GND 3,3 V anliegen. USB abziehen.
+3. Propeller ab, S1 aus, Akku anstecken: An X5 müssen zwischen Rot und Masse etwa 5 V anliegen. Akku abziehen.
+4. Erst dann die Module aufstecken und S1 einschalten.
