@@ -7,9 +7,9 @@ constexpr unsigned long SERIAL_BAUD = 115200;
 
 // ---------- Pins (ESP32-C6 SuperMini) ----------
 constexpr uint8_t PIN_ESC = 0;    // ESC signal (white wire)
-constexpr uint8_t PIN_ENC_A = 1;  // rotary encoder A (CLK)
-constexpr uint8_t PIN_ENC_B = 2;  // rotary encoder B (DT)
-constexpr uint8_t PIN_ENC_SW = 3; // rotary encoder push button
+constexpr uint8_t PIN_ENC_A = 1;  // rotary encoder A (S1)
+constexpr uint8_t PIN_ENC_B = 2;  // rotary encoder B (S2)
+constexpr uint8_t PIN_ENC_SW = 3; // rotary encoder push button (KEY)
 constexpr uint8_t PIN_STOP = 19;  // red STOP / back button to GND
 constexpr uint8_t PIN_SDA = 6;    // I2C bus: OLED (0x3C) + INA226 (0x40)
 constexpr uint8_t PIN_SCL = 7;

@@ -20,8 +20,8 @@ Steckerbelegung zum Löten: [KLEMMENPLAN.md](KLEMMENPLAN.md)
 | Pin | Funktion |
 | --- | --- |
 | GPIO0 | ESC-Signal (weißes Kabel), 50 Hz, 1000–2000 µs |
-| GPIO1 / GPIO2 | Drehgeber A (CLK) / B (DT) |
-| GPIO3 | Drehgeber-Taster, gegen GND |
+| GPIO1 / GPIO2 | Drehgeber S1 (A) / S2 (B) |
+| GPIO3 | Drehgeber-Taster KEY, gegen GND |
 | GPIO6 / GPIO7 | I²C SDA / SCL: OLED 0x3C, INA226 0x40 |
 | GPIO19 | roter STOP-Taster, gegen GND |
 | GPIO20 / GPIO14 | HX711 DT / SCK (Wägezelle 5 kg) |
